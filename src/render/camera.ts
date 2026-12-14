@@ -60,18 +60,8 @@ export function viewHeightM(cam: CameraState): number {
   return base / cam.zoom;
 }
 
-/**
- * Spectator director: choose which surfer the spectator camera watches.
- * Stays with the current target while it is taking off or riding; otherwise
- * picks the rider with the longest current ride, then anyone taking off,
- * then keeps the previous target (or the player when there is none).
- */
-export function pickSpectatorTarget(world: WorldState, current: number): number {
-  const valid = current >= 0 && current < world.numSurfers;
-  if (valid) {
-    const s = world.surferState[current] as SurferState;
-    if (s === SurferState.RIDE || s === SurferState.TAKEOFF) return current;
-  }
+/** The most watchable active surfer: longest current ride, else anyone taking off, else -1. */
+function bestActiveSurfer(world: WorldState): number {
   let best = -1;
   let bestRide = -1;
   for (let i = 0; i < world.numSurfers; i++) {
@@ -87,7 +77,93 @@ export function pickSpectatorTarget(world: WorldState, current: number): number 
   for (let i = 0; i < world.numSurfers; i++) {
     if (world.surferState[i] === SurferState.TAKEOFF) return i;
   }
+  return -1;
+}
+
+/**
+ * Spectator director: choose which surfer the spectator camera watches.
+ * Stays with the current target while it is taking off or riding; otherwise
+ * picks the rider with the longest current ride, then anyone taking off,
+ * then keeps the previous target (or the player when there is none).
+ */
+export function pickSpectatorTarget(world: WorldState, current: number): number {
+  const valid = current >= 0 && current < world.numSurfers;
+  if (valid) {
+    const s = world.surferState[current] as SurferState;
+    if (s === SurferState.RIDE || s === SurferState.TAKEOFF) return current;
+  }
+  const best = bestActiveSurfer(world);
+  if (best >= 0) return best;
   return valid ? current : 0;
+}
+
+/** After a ride ends, keep watching the same surfer this long before any switch (s). */
+export const SPECTATOR_SETTLE_SEC = 1.2;
+/** Minimum time between spectator target switches (s). */
+export const SPECTATOR_MIN_DWELL_SEC = 4;
+/** A target that has not ridden for this long yields to an active rider (s). */
+export const SPECTATOR_IDLE_SWITCH_SEC = 6;
+
+/**
+ * Stateful spectator director — the sticky version of pickSpectatorTarget.
+ *
+ * The stateless picker jumped to whoever caught a wave whenever the
+ * current target was not mid-ride, so with several AI the camera hopped
+ * every few seconds (2026-12-14 playtest: "follow cam keeps switching to
+ * whichever AI catches — chaos"). This director locks on:
+ *
+ * - While the target is in TAKEOFF or RIDE the target NEVER changes.
+ * - After the target's ride ends, a switch needs BOTH the settle time
+ *   (SPECTATOR_SETTLE_SEC since the ride ended) and the minimum dwell
+ *   (SPECTATOR_MIN_DWELL_SEC since the last switch) — or the idle
+ *   threshold (target not riding for SPECTATOR_IDLE_SWITCH_SEC).
+ * - A switch only ever lands on an active surfer (riding, else taking
+ *   off), chosen by bestActiveSurfer; with nobody active the camera
+ *   simply stays where it is.
+ */
+export class SpectatorDirector {
+  /** Surfer index being watched (-1 = none picked yet). */
+  target = -1;
+  /** Seconds since the last target switch (starts ready: first pick is immediate). */
+  private dwell = Number.POSITIVE_INFINITY;
+  /** Seconds the current target has spent continuously NOT taking off / riding. */
+  private idle = 0;
+
+  reset(): void {
+    this.target = -1;
+    this.dwell = Number.POSITIVE_INFINITY;
+    this.idle = 0;
+  }
+
+  /** Advance the director by dt seconds of world time; returns the target index. */
+  update(world: WorldState, dt: number): number {
+    this.dwell += dt;
+    const valid = this.target >= 0 && this.target < world.numSurfers;
+    if (!valid) {
+      const best = bestActiveSurfer(world);
+      this.target = best >= 0 ? best : 0;
+      this.dwell = 0;
+      this.idle = 0;
+      return this.target;
+    }
+    const s = world.surferState[this.target] as SurferState;
+    if (s === SurferState.RIDE || s === SurferState.TAKEOFF) {
+      this.idle = 0;
+      return this.target;
+    }
+    this.idle += dt;
+    const settled = this.idle >= SPECTATOR_SETTLE_SEC && this.dwell >= SPECTATOR_MIN_DWELL_SEC;
+    const longIdle = this.idle >= SPECTATOR_IDLE_SWITCH_SEC;
+    if (settled || longIdle) {
+      const best = bestActiveSurfer(world);
+      if (best >= 0 && best !== this.target) {
+        this.target = best;
+        this.dwell = 0;
+        this.idle = 0;
+      }
+    }
+    return this.target;
+  }
 }
 
 export function viewRect(

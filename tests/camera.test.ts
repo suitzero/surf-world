@@ -7,8 +7,12 @@ import {
   pickSpectatorTarget,
   screenToWorld,
   setZoom,
+  SpectatorDirector,
   SPECTATOR_IDLE_ZOOM,
+  SPECTATOR_IDLE_SWITCH_SEC,
+  SPECTATOR_MIN_DWELL_SEC,
   SPECTATOR_RIDE_ZOOM,
+  SPECTATOR_SETTLE_SEC,
   updateCamera,
   viewHeightM,
   viewRect,
@@ -125,6 +129,60 @@ describe('P2 camera', () => {
     // even when another ride is longer.
     expect(pickSpectatorTarget(world, 1)).toBe(1);
     expect(SPECTATOR_RIDE_ZOOM).toBeGreaterThan(SPECTATOR_IDLE_ZOOM);
+  });
+
+  it('spectator director: never switches mid-ride, settles + dwells before switching', () => {
+    const world = createWorld({ aiCount: 3 }, 7);
+    const director = new SpectatorDirector();
+    const step = (seconds: number): void => {
+      const n = Math.round(seconds / 0.1);
+      for (let s = 0; s < n; s++) director.update(world, 0.1);
+    };
+
+    // First pick lands on the only active surfer immediately.
+    world.surferState[1] = SurferState.RIDE;
+    world.surferRideTime[1] = 1;
+    expect(director.update(world, 0.1)).toBe(1);
+
+    // A longer ride elsewhere never steals the camera mid-ride.
+    world.surferState[2] = SurferState.RIDE;
+    world.surferRideTime[2] = 9;
+    step(10);
+    expect(director.target).toBe(1);
+
+    // Ride 1 ends. Inside the settle window the camera stays put...
+    world.surferState[1] = SurferState.PADDLE;
+    step(SPECTATOR_SETTLE_SEC - 0.2);
+    expect(director.target).toBe(1);
+    // ...and once settle AND dwell are satisfied it moves to the rider.
+    step(SPECTATOR_MIN_DWELL_SEC);
+    expect(director.target).toBe(2);
+
+    // Ride 2 ends too and nobody else is active: no switch, ever.
+    world.surferState[2] = SurferState.PADDLE;
+    step(30);
+    expect(director.target).toBe(2);
+  });
+
+  it('spectator director: a long-idle target yields to a new rider', () => {
+    const world = createWorld({ aiCount: 3 }, 7);
+    const director = new SpectatorDirector();
+    // Nobody active: initial pick is the player, who just paddles.
+    expect(director.update(world, 0.1)).toBe(0);
+    // A rider appears well past the idle threshold: switch promptly.
+    for (let s = 0; s < SPECTATOR_IDLE_SWITCH_SEC * 10; s++) director.update(world, 0.1);
+    world.surferState[3] = SurferState.TAKEOFF;
+    expect(director.update(world, 0.1)).toBe(3);
+  });
+
+  it('spectator director: re-picks when the target falls out of range (world rebuilt smaller)', () => {
+    const big = createWorld({ aiCount: 3 }, 7);
+    const director = new SpectatorDirector();
+    big.surferState[3] = SurferState.RIDE;
+    big.surferRideTime[3] = 2;
+    expect(director.update(big, 0.1)).toBe(3);
+    const small = createWorld({ aiCount: 0 }, 7);
+    expect(director.update(small, 0.1)).toBe(0);
   });
 
   it('converges within 0.5 m of clamped goal under exponential damping', () => {

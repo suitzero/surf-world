@@ -19,6 +19,16 @@ interface Lineup {
   slots: { x: number; y: number }[];
 }
 
+/**
+ * Lineups are a pure function of the static ocean field (depthEff / amp /
+ * tau never change for a given OceanField; rebuildOcean swaps in a new
+ * object), so every agent on the same world computes the identical
+ * lineup. Cache it per ocean instead of rescanning the grid per agent —
+ * at 100 AI on a point break the rescans were ~3.7 ms of decide cost per
+ * step, the agent hot path.
+ */
+const lineupCache = new WeakMap<object, Lineup | null>();
+
 export class RuleAgent {
   private targetX = 0;
   private targetY = 0;
@@ -64,7 +74,7 @@ export class RuleAgent {
     // ticks for the takeoff gate below.
     if (this.retargetIn <= 0) {
       this.retargetIn = 0.8;
-      this.lineup = world.bathy.kind === 'point' ? this.computeLineup(world) : null;
+      this.lineup = world.bathy.kind === 'point' ? this.lineupFor(world) : null;
       const lineupMode = this.lineup;
       if (lineupMode) {
         const slot = lineupMode.slots[this.queueRank(world, lineupMode, i)] ?? lineupMode.slots[0];
@@ -173,6 +183,16 @@ export class RuleAgent {
       }
     }
     return false;
+  }
+
+  /** The world's point-break lineup, shared via the per-ocean cache. */
+  private lineupFor(world: WorldState): Lineup | null {
+    const key = world.ocean as object;
+    const hit = lineupCache.get(key);
+    if (hit !== undefined) return hit;
+    const lineup = this.computeLineup(world);
+    lineupCache.set(key, lineup);
+    return lineup;
   }
 
   /**

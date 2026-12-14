@@ -3,6 +3,7 @@ import {
   CONTRACT_VERSION,
   GRID_H,
   GRID_W,
+  MAX_AI_COUNT,
   SurferState,
   WORLD_H_M,
   WORLD_W_M,
@@ -154,7 +155,7 @@ export function createWorld(opts: CreateWorldOptions, seed: number): WorldState 
     dt: opts.dt ?? 0.05,
     tideM: opts.tideM ?? 0,
     bathymetry: opts.bathymetryField ? 'custom' : (opts.bathymetry ?? 'sandbar'),
-    aiCount: Math.max(0, Math.min(8, opts.aiCount ?? 3)),
+    aiCount: Math.max(0, Math.min(MAX_AI_COUNT, opts.aiCount ?? 3)),
   };
   const swell: SwellParams = { ...(opts.swell ?? DEFAULT_SWELL) };
   const ocean = buildOcean(bathy, swell, config.tideM);
@@ -267,21 +268,46 @@ export function takeoffQuality(world: WorldState, xM: number, yM: number): boole
 /**
  * Minimum Euclidean distance (m) from (x, y) to the center of any currently
  * breaking cell (ocean.breaking === 1). Returns Infinity if no cell is breaking.
+ *
+ * Expanding-ring search around the query cell instead of a full-grid scan:
+ * decide() calls this whenever a takeoff is on, and at 100 surfers the
+ * full scan dominated agent cost. The result is exact — after Chebyshev
+ * ring r, every unscanned cell centre is at least (r + 0.5) * CELL_M away
+ * along one axis (the query point sits inside the query cell), so once
+ * bestSq <= ((r + 0.5) * CELL_M)^2 no later ring can improve the minimum.
+ * Worst case (nothing breaking) still scans the whole grid, as before.
  */
 export function distanceToPeak(world: WorldState, x: number, y: number): number {
   const { gridW: w, gridH: h } = world.config;
   const breaking = world.ocean.breaking;
+  const qcx = Math.max(0, Math.min(w - 1, Math.floor(x / CELL_M)));
+  const qcy = Math.max(0, Math.min(h - 1, Math.floor(y / CELL_M)));
   let bestSq = Infinity;
-  for (let cy = 0; cy < h; cy++) {
-    const row = cy * w;
+  const visit = (cx: number, cy: number): void => {
+    if (breaking[cy * w + cx] !== 1) return;
+    const dx = cx * CELL_M + CELL_M / 2 - x;
     const dy = cy * CELL_M + CELL_M / 2 - y;
-    const dySq = dy * dy;
-    for (let cx = 0; cx < w; cx++) {
-      if (breaking[row + cx] !== 1) continue;
-      const dx = cx * CELL_M + CELL_M / 2 - x;
-      const dSq = dx * dx + dySq;
-      if (dSq < bestSq) bestSq = dSq;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestSq) bestSq = dSq;
+  };
+  const maxRing = Math.max(qcx, w - 1 - qcx, qcy, h - 1 - qcy);
+  for (let r = 0; r <= maxRing; r++) {
+    const x0 = Math.max(0, qcx - r);
+    const x1 = Math.min(w - 1, qcx + r);
+    // Top and bottom rows of the ring.
+    for (const cy of r === 0 ? [qcy] : [qcy - r, qcy + r]) {
+      if (cy < 0 || cy >= h) continue;
+      for (let cx = x0; cx <= x1; cx++) visit(cx, cy);
     }
+    // Left and right columns of the ring, corners already visited.
+    const y0 = Math.max(0, qcy - r + 1);
+    const y1 = Math.min(h - 1, qcy + r - 1);
+    for (const cx of r === 0 ? [] : [qcx - r, qcx + r]) {
+      if (cx < 0 || cx >= w) continue;
+      for (let cy = y0; cy <= y1; cy++) visit(cx, cy);
+    }
+    const reach = (r + 0.5) * CELL_M;
+    if (bestSq <= reach * reach) break;
   }
   return bestSq === Infinity ? Infinity : Math.sqrt(bestSq);
 }

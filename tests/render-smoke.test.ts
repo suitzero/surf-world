@@ -124,6 +124,32 @@ describe('SurfRenderer headless smoke', () => {
     expect(renderer.toggleCameraMode()).toBe('follow');
   });
 
+  it('renders 101 surfers (100 AI) and the spectator director picks a rider', () => {
+    vi.stubGlobal('document', {
+      createElement: () => new FakeCanvas(),
+    });
+
+    const world = createWorld({ aiCount: 100 }, 7);
+    expect(world.numSurfers).toBe(101);
+    world.surferState[57] = SurferState.RIDE;
+    world.rideDirX[57] = 0.89;
+    world.rideDirY[57] = 0.45;
+    world.surferVX[57] = 5;
+    world.surferVY[57] = 2.2;
+    world.surferRideTime[57] = 3;
+
+    const renderer = new SurfRenderer(
+      new FakeCanvas() as unknown as HTMLCanvasElement,
+      world.config.gridW,
+      world.config.gridH,
+      'spectator'
+    );
+    for (let f = 0; f < 30; f++) {
+      renderer.render(world, 1 / 60);
+    }
+    expect(renderer.spectatorTargetIndex).toBe(57);
+  });
+
   it('zoomBy eases toward the clamped target zoom', () => {
     vi.stubGlobal('document', {
       createElement: () => new FakeCanvas(),

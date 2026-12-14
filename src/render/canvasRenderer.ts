@@ -2,8 +2,8 @@ import { CELL_M, SurferState, WORLD_H_M, WORLD_W_M } from '../contracts/types.ts
 import type { WorldState } from '../contracts/types.ts';
 import {
   createCamera,
-  pickSpectatorTarget,
   screenToWorld,
+  SpectatorDirector,
   SPECTATOR_IDLE_ZOOM,
   SPECTATOR_RIDE_ZOOM,
   setZoom as setCameraZoom,
@@ -89,11 +89,15 @@ export class SurfRenderer {
   private readonly col: Rgb = { r: 0, g: 0, b: 0 };
   private readonly camera: CameraState;
   private readonly particles = new ParticleSystem();
-  private readonly wakeAcc = new Float32Array(9);
-  private readonly sprayAcc = new Float32Array(9);
-  private readonly streakAcc = new Float32Array(9);
-  private readonly knockSeen = new Float32Array(9);
+  // Per-surfer particle scratch, grown to fit the world's surfer count
+  // (was a fixed 9 from the old 8-AI cap; 100 AI needs 101 slots).
+  private wakeAcc = new Float32Array(0);
+  private sprayAcc = new Float32Array(0);
+  private streakAcc = new Float32Array(0);
+  private knockSeen = new Float32Array(0);
   private streakSide = 1;
+  /** Sticky spectator director (owns the target choice; see camera.ts). */
+  private readonly director = new SpectatorDirector();
   /** Surfer the spectator camera is watching (-1 = none picked yet). */
   private spectatorTarget = -1;
   /** Whether the spectator target was taking off / riding last frame. */
@@ -131,6 +135,7 @@ export class SurfRenderer {
     this.camera.mode = mode;
     if (mode === 'full') setCameraZoom(this.camera, 1);
     if (mode === 'spectator') {
+      this.director.reset();
       this.spectatorTarget = -1;
       this.spectatorActive = false;
     }
@@ -180,7 +185,22 @@ export class SurfRenderer {
     return screenToWorld(this.camera, this.canvas.width, this.canvas.height, sx, sy);
   }
 
+  /** Grow the per-surfer scratch arrays to the world's surfer count. */
+  private ensureSurferScratch(n: number): void {
+    if (this.wakeAcc.length >= n) return;
+    const grow = (a: Float32Array): Float32Array<ArrayBuffer> => {
+      const next = new Float32Array(n);
+      next.set(a);
+      return next;
+    };
+    this.wakeAcc = grow(this.wakeAcc);
+    this.sprayAcc = grow(this.sprayAcc);
+    this.streakAcc = grow(this.streakAcc);
+    this.knockSeen = grow(this.knockSeen);
+  }
+
   render(world: WorldState, dtSeconds: number): void {
+    this.ensureSurferScratch(world.numSurfers);
     const { gridW: w, gridH: h } = world.config;
     const o = world.ocean;
     const data = this.image.data;
@@ -239,7 +259,7 @@ export class SurfRenderer {
     if (this.camera.mode === 'follow') {
       this.trackSurfer(world, 0, dtSeconds, aspect);
     } else if (this.camera.mode === 'spectator') {
-      const target = pickSpectatorTarget(world, this.spectatorTarget);
+      const target = this.director.update(world, dtSeconds);
       const tState = world.surferState[target] as SurferState;
       const active = tState === SurferState.RIDE || tState === SurferState.TAKEOFF;
       // Reframe only on transitions (new target, ride start/end) so a manual

@@ -240,25 +240,43 @@ body {
   }
 }
 
+/* Catch announcement: a small toast in the bottom-left corner. It used
+   to be a big centred banner that covered the ride it was announcing
+   (2026-12-14 playtest), so now it stays small, brief and out of the
+   middle of the screen; the event feed is the persistent record. */
 .catch-banner {
   position: absolute;
-  top: 52px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: rgba(4, 21, 33, 0.85);
+  left: 10px;
+  bottom: 10px;
+  max-width: 62%;
+  background: rgba(4, 21, 33, 0.6);
   color: #fff;
-  border: 3px solid var(--accent-2);
-  border-radius: 14px;
-  padding: 10px 22px;
-  font-size: 24px;
-  font-weight: 900;
-  letter-spacing: 0.03em;
+  border: 2px solid var(--accent-2);
+  border-left-width: 5px;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
-  line-height: 1.25;
-  animation: ride-pop 0.18s ease-out;
+  line-height: 1.3;
+  animation: toast-pop 0.15s ease-out;
   z-index: 5;
+}
+
+@keyframes toast-pop {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .catch-banner[hidden] {

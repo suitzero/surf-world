@@ -381,9 +381,11 @@ function updateRideBanner(): void {
 
 // --- Catch announcements (any surfer) ---
 // A catch = entering RIDE. The user could not tell whether the AI were
-// catching waves, so every catch gets a big banner plus a feed entry.
+// catching waves, so every catch gets a feed entry plus a small toast in
+// the corner (the original big centre banner covered the ride itself —
+// 2026-12-14 playtest — so it is small and brief now; the feed persists).
 let catchWorld: WorldState | null = null;
-const prevSurferStates = new Uint8Array(9);
+let prevSurferStates = new Uint8Array(0);
 let catchBannerUntil = 0;
 
 function simClock(t: number): string {
@@ -397,7 +399,7 @@ function announceCatch(i: number): void {
   catchBanner.textContent =
     i === 0 ? '🌊 CAUGHT! YOU are riding!' : `🌊 CAUGHT! ${label} is riding!`;
   catchBanner.style.borderColor = surferColor(i);
-  catchBannerUntil = performance.now() + 2400;
+  catchBannerUntil = performance.now() + 1200;
   catchBanner.hidden = false;
   const item = document.createElement('div');
   item.className = 'event-item';
@@ -412,6 +414,9 @@ function announceCatch(i: number): void {
 function updateCatchEvents(): void {
   if (world !== catchWorld) {
     catchWorld = world;
+    if (prevSurferStates.length !== world.numSurfers) {
+      prevSurferStates = new Uint8Array(world.numSurfers);
+    }
     prevSurferStates.set(world.surferState);
     catchBannerUntil = 0;
     catchBanner.hidden = true;

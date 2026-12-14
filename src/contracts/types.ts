@@ -1,5 +1,8 @@
 export const CONTRACT_VERSION = 1 as const;
 
+/** Maximum number of AI surfers (the player is extra). */
+export const MAX_AI_COUNT = 100;
+
 /** Grid geometry shared by bathymetry, ocean field and renderer. */
 export const GRID_W = 128;
 export const GRID_H = 96;
@@ -40,7 +43,7 @@ export interface WorldConfig {
   /** Tide offset added to every depth, metres. */
   tideM: number;
   bathymetry: BathymetrySource;
-  /** Number of AI surfers (player is extra). 0..8 */
+  /** Number of AI surfers (player is extra). 0..MAX_AI_COUNT */
   aiCount: number;
 }
 
