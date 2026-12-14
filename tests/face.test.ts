@@ -126,6 +126,18 @@ describe('Wave face field (F1)', () => {
  * time share up (see tests/catch_quality.test.ts, which guards duration
  * so this bar cannot be re-inflated by blips). Bars sit ~10-15% below
  * the re-measured values, same margin style as before.
+ *
+ * Beach bar recalibrated again 2026-12-14 (speed rebalance): paddling
+ * was 4.0 m/s — as fast as riding — and the playtest demanded a real
+ * gap. Under the new model (paddle 2.8 m/s, ride ~6 m/s with a takeoff
+ * ramp; stamina drain/factor rescaled to match) every bar was
+ * re-measured on this harness: point 19.5, reef 18.0, sandbar 10.0,
+ * beach 12.5. Point/reef/sandbar bars pass unmodified; the beach cycle
+ * is the most paddle-dominated (short repositioning hops between close-
+ * out sets), so its count fell 15.0 -> 12.5 (~17%). Beach bar 13 -> 11
+ * restores the ~12% margin under the measured value. This is a speed-
+ * regime change, not a quality regression: ride duration is guarded
+ * separately by catch_quality (median ride ~4.5 s).
  */
 function aiRides(kind: BathymetryKind, seed: number): number[] {
   const aiCount = 4;
@@ -152,7 +164,7 @@ describe('AI catch rates after the face fix (F1 bars)', () => {
     { kind: 'point', minAvg: 15 },
     { kind: 'reef', minAvg: 14 },
     { kind: 'sandbar', minAvg: 9 },
-    { kind: 'beach', minAvg: 13 },
+    { kind: 'beach', minAvg: 11 }, // 13 -> 11 in the 2026-12-14 speed rebalance (see header)
   ];
   for (const { kind, minAvg } of bars) {
     it(

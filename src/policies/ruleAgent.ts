@@ -1,6 +1,6 @@
 import { CELL_M, NO_INPUT, SurferState } from '../contracts/types.ts';
 import type { SurferInput, WorldState } from '../contracts/types.ts';
-import { BREAKING_RATIO_MAX } from '../sim/ocean.ts';
+import { BREAKING_RATIO_MAX, peelSignAt } from '../sim/ocean.ts';
 import { distanceToPeak, findPriorityConflict, sampleOcean, takeoffQuality } from '../sim/world.ts';
 
 /**
@@ -9,6 +9,16 @@ import { distanceToPeak, findPriorityConflict, sampleOcean, takeoffQuality } fro
  * Loop: paddle to a predicted peak on the takeoff contour -> wait -> take
  * off when the face arrives -> ride (sim-driven) -> kick out -> paddle back.
  */
+/** A computed point-break lineup: anchor (takeoff point) + slot positions. */
+interface Lineup {
+  anchorX: number;
+  anchorY: number;
+  /** Peel direction sign alongshore (-1 = rides run toward -x). */
+  peel: number;
+  /** Slot wait positions, front of the queue first. */
+  slots: { x: number; y: number }[];
+}
+
 export class RuleAgent {
   private targetX = 0;
   private targetY = 0;
@@ -16,6 +26,8 @@ export class RuleAgent {
   /** Energy-management state: resting regenerates stamina (see decide). */
   private resting = false;
   private readonly homeFrac: number;
+  /** Cached point-break lineup (recomputed on the retarget cadence). */
+  private lineup: Lineup | null = null;
 
   constructor(agentIndex: number, agentCount: number) {
     this.homeFrac = agentCount <= 1 ? 0.5 : 0.22 + 0.56 * (agentIndex / (agentCount - 1));
@@ -45,17 +57,37 @@ export class RuleAgent {
     if (blocked) return { moveX: 0, moveY: -0.6, takeoff: false };
 
     this.retargetIn -= dt;
+    // Point-break lineup: on a point, the takeoff zone is one diagonal
+    // line with a single takeoff point, not a band to spread across.
+    // Agents hold queue slots along the line (see computeLineup). The
+    // lineup is recomputed on the retarget cadence and cached between
+    // ticks for the takeoff gate below.
     if (this.retargetIn <= 0) {
       this.retargetIn = 0.8;
-      this.pickTarget(world);
-      // Face chase: if a real face is forming within reach, intercept it
-      // (waiting just upwave of it) instead of only waiting on the static
-      // contour. The static contour says where waves CAN break; the face
-      // field says where one is breaking NOW.
-      const faceTarget = this.scanFace(world, x, y);
-      if (faceTarget) {
-        this.targetX = faceTarget.x;
-        this.targetY = faceTarget.y;
+      this.lineup = world.bathy.kind === 'point' ? this.computeLineup(world) : null;
+      const lineupMode = this.lineup;
+      if (lineupMode) {
+        const slot = lineupMode.slots[this.queueRank(world, lineupMode, i)] ?? lineupMode.slots[0];
+        this.targetX = slot.x;
+        this.targetY = slot.y;
+        // Face chase, but don't abandon the queue for a distant face:
+        // only intercept faces forming near my slot.
+        const faceTarget = this.scanFace(world, x, y);
+        if (faceTarget && Math.hypot(faceTarget.x - slot.x, faceTarget.y - slot.y) < 26) {
+          this.targetX = faceTarget.x;
+          this.targetY = faceTarget.y;
+        }
+      } else {
+        this.pickTarget(world);
+        // Face chase: if a real face is forming within reach, intercept it
+        // (waiting just upwave of it) instead of only waiting on the static
+        // contour. The static contour says where waves CAN break; the face
+        // field says where one is breaking NOW.
+        const faceTarget = this.scanFace(world, x, y);
+        if (faceTarget) {
+          this.targetX = faceTarget.x;
+          this.targetY = faceTarget.y;
+        }
       }
     }
 
@@ -65,7 +97,14 @@ export class RuleAgent {
     // ahead), so on a dying section keep paddling for a better one instead
     // of popping up into a one-step ride.
     if (takeoffQuality(world, x, y) && this.faceContinues(world, x, y)) {
-      return { moveX: 0, moveY: 0.8, takeoff: true };
+      // Queue discipline on the point: if a surfer ahead of me in the
+      // queue is right here AND has a live face under them too, the wave
+      // is theirs — hold position instead of popping up on their section.
+      if (this.lineup && this.queueAheadHasFace(world, this.lineup, i)) {
+        // hold: fall through to slot-keeping movement below
+      } else {
+        return { moveX: 0, moveY: 0.8, takeoff: true };
+      }
     }
 
     // Energy management: below the low-stamina threshold paddling runs at
@@ -76,6 +115,17 @@ export class RuleAgent {
     const stamina = world.surferStamina[i];
     if (this.resting && stamina > 55) this.resting = false;
     if (!this.resting && stamina < 16) this.resting = true;
+    // In lineup mode, rest only AT the slot: resting wherever the agent
+    // happens to be (e.g. washed into the inside channel) parks the
+    // queue in the wrong place. Waiting at the slot regenerates stamina
+    // just the same.
+    if (
+      this.resting &&
+      this.lineup &&
+      Math.hypot(this.targetX - x, this.targetY - y) > 6
+    ) {
+      this.resting = false;
+    }
     if (this.resting) {
       const localR = sampleOcean(world, x, y);
       if (!localR.breaking && localR.foam <= 0.5) {
@@ -121,6 +171,127 @@ export class RuleAgent {
       ) {
         return true;
       }
+    }
+    return false;
+  }
+
+  /**
+   * Build the point-break lineup from the static field: the takeoff
+   * band (set-wave ratio in the pre-breaking band) restricted to the
+   * point section, its first-breaking cell (minimum travel time tau) as
+   * the anchor / takeoff point, and queue slots marching from the anchor
+   * in the peel direction, each offset ~7 m upwave so surfers wait just
+   * outside the break. Returns null when no band is found (caller falls
+   * back to the generic behaviour).
+   */
+  private computeLineup(world: WorldState): Lineup | null {
+    const { gridW: w, gridH: h } = world.config;
+    const o = world.ocean;
+    const band: { x: number; y: number; tau: number; ratio: number }[] = [];
+    let anchor: { x: number; y: number; tau: number } | null = null;
+    for (let cy = 4; cy < h - 4; cy++) {
+      for (let cx = 2; cx < w - 2; cx++) {
+        const xm = cx * CELL_M + CELL_M / 2;
+        if (xm < 0.3 * w * CELL_M) continue; // point section only
+        const idx = cy * w + cx;
+        const d = o.depthEff[idx];
+        if (d < 1.2 || d > 10) continue;
+        const setRatio = o.amp[idx] / d;
+        if (setRatio < 0.55 || setRatio > 0.95) continue;
+        const cell = { x: xm, y: cy * CELL_M + CELL_M / 2, tau: o.tau[idx], ratio: setRatio };
+        band.push(cell);
+        // The anchor is the first-breaking cell OF THE BREAK LINE
+        // (ratio near the breaking threshold), not of the whole band:
+        // the band's offshore edge has lower tau but is just deep slope.
+        if (setRatio >= 0.72 && (!anchor || cell.tau < anchor.tau)) anchor = cell;
+      }
+    }
+    if (!anchor || band.length < 8) return null;
+    const acx = Math.floor(anchor.x / CELL_M);
+    const acy = Math.floor(anchor.y / CELL_M);
+    let peel = peelSignAt(o, w, acx, acy);
+    if (peel === 0) peel = -1;
+    // Line height at a given x: the y of the column's band cell whose
+    // ratio sits closest to the breaking threshold — the break line
+    // itself. (A median over the whole band landed deep in the inside
+    // channel: the band extends much further shoreward of the crest
+    // than offshore of it, so the median traced the channel, not the
+    // line — measured 2026-12-14: wait centroids ~30 m inside the line.)
+    const lineY = (x: number): number => {
+      let best = anchor!.y;
+      let bestScore = Infinity;
+      for (const c of band) {
+        const dx = Math.abs(c.x - x);
+        if (dx > 8) continue;
+        const score = Math.abs(c.ratio - 0.8) * 100 + dx * 0.1;
+        if (score < bestScore) {
+          bestScore = score;
+          best = c.y;
+        }
+      }
+      if (bestScore === Infinity) {
+        let bd = Infinity;
+        for (const c of band) {
+          const dd = Math.abs(c.x - x);
+          if (dd < bd) {
+            bd = dd;
+            best = c.y;
+          }
+        }
+      }
+      return best;
+    };
+    const theta = (world.swell.directionDeg * Math.PI) / 180;
+    const slots: { x: number; y: number }[] = [];
+    for (let k = 0; k < world.numSurfers + 2; k++) {
+      const sx = anchor.x + peel * k * 18;
+      if (sx < 12 || sx > w * CELL_M - 12) break;
+      slots.push({ x: sx - Math.sin(theta) * 7, y: lineY(sx) - Math.cos(theta) * 7 });
+    }
+    if (slots.length === 0) return null;
+    return { anchorX: anchor.x, anchorY: anchor.y, peel, slots };
+  }
+
+  /**
+   * My rank in the lineup queue: pool = AI surfers currently paddling,
+   * waiting or returning (riders are out of the queue until they paddle
+   * back), ordered by distance to the anchor, ties by index. Every agent
+   * computes the same ranking from the same world snapshot.
+   */
+  private queueRank(world: WorldState, lineup: Lineup, i: number): number {
+    const pool: { idx: number; dist: number }[] = [];
+    for (let j = 1; j < world.numSurfers; j++) {
+      const st = world.surferState[j] as SurferState;
+      if (st !== SurferState.PADDLE && st !== SurferState.WAIT && st !== SurferState.RETURN) {
+        continue;
+      }
+      pool.push({
+        idx: j,
+        dist: Math.hypot(world.surferX[j] - lineup.anchorX, world.surferY[j] - lineup.anchorY),
+      });
+    }
+    pool.sort((a, b) => a.dist - b.dist || a.idx - b.idx);
+    const rank = pool.findIndex((p) => p.idx === i);
+    return rank < 0 ? pool.length : rank;
+  }
+
+  /**
+   * Is a queue-ahead surfer close by with a live takeoff chance right
+   * now? "Ahead" = closer to the anchor than me. Only then does queue
+   * discipline hold my takeoff; if their spot has no face, the wave is
+   * effectively unclaimed and I may go.
+   */
+  private queueAheadHasFace(world: WorldState, lineup: Lineup, i: number): boolean {
+    const myDist = Math.hypot(world.surferX[i] - lineup.anchorX, world.surferY[i] - lineup.anchorY);
+    for (let j = 1; j < world.numSurfers; j++) {
+      if (j === i) continue;
+      const st = world.surferState[j] as SurferState;
+      if (st !== SurferState.PADDLE && st !== SurferState.WAIT) continue;
+      const dj = Math.hypot(world.surferX[j] - lineup.anchorX, world.surferY[j] - lineup.anchorY);
+      if (dj >= myDist - 2) continue; // not clearly ahead of me
+      const near = Math.hypot(world.surferX[j] - world.surferX[i], world.surferY[j] - world.surferY[i]);
+      if (near > 20) continue;
+      if (takeoffQuality(world, world.surferX[j], world.surferY[j])) return true;
     }
     return false;
   }

@@ -395,7 +395,9 @@ export class SurfRenderer {
     const heading = world.surferHeading[i];
     const state = world.surferState[i] as SurferState;
     const isPlayer = i === 0;
+    const accent = surferColor(i);
     const boardColor = isPlayer ? '#ffffff' : AI_COLORS[(i - 1) % AI_COLORS.length];
+    const figure = isPlayer ? '#ff5964' : '#173042';
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(heading);
@@ -420,11 +422,79 @@ export class SurfRenderer {
       ctx.lineWidth = 1.6 * k;
       ctx.stroke();
     }
-    // Body.
-    ctx.fillStyle = isPlayer ? '#ff5964' : '#173042';
-    ctx.beginPath();
-    ctx.arc((state === SurferState.RIDE ? 1.5 : -0.5) * k, 0, 2.3 * k, 0, Math.PI * 2);
-    ctx.fill();
+    // Figure: the silhouette must read at a glance (2026-12-14 playtest:
+    // "paddling and riding look the same"). Prone = long thin body lying
+    // along the board; standing = compact round torso with a ring and
+    // two feet across the board; wipeout = figure tumbled off the board.
+    if (state === SurferState.RIDE || state === SurferState.KICKOUT) {
+      // Standing: soft shadow, feet planted across the board, upright
+      // torso (shoulders/head from above) ringed in the surfer's color.
+      ctx.fillStyle = 'rgba(10, 30, 45, 0.35)';
+      ctx.beginPath();
+      ctx.ellipse(0.9 * k, 0.9 * k, 3.4 * k, 2.2 * k, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = figure;
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.arc(0.3 * k, s * 1.55 * k, 0.8 * k, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = figure;
+      ctx.beginPath();
+      ctx.arc(0.2 * k, 0, 2.2 * k, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.1 * k;
+      ctx.stroke();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(0.2 * k, 0, 1.05 * k, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (state === SurferState.TAKEOFF) {
+      // Pop-up crouch: compact body midway, halfway between the prone
+      // and standing silhouettes.
+      ctx.fillStyle = figure;
+      ctx.beginPath();
+      ctx.arc(0.1 * k, 0, 2.0 * k, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(2.1 * k, 0, 1.1 * k, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (state === SurferState.WIPEOUT) {
+      // Tumbled off the board: figure beside the board, grey-blue.
+      ctx.fillStyle = '#5b6b7a';
+      ctx.beginPath();
+      ctx.arc(-1.6 * k, 3.4 * k, 1.9 * k, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(-3.6 * k, 4.6 * k, 1.05 * k, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Prone (PADDLE / WAIT / RETURN): long torso lying along the
+      // board, head at the nose, accent stripe down the back. Paddling
+      // states get hands in the water beside the head; WAIT does not.
+      ctx.fillStyle = figure;
+      ctx.beginPath();
+      ctx.ellipse(-0.7 * k, 0, 3.5 * k, 1.5 * k, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(2.9 * k, 0, 1.25 * k, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 0.9 * k;
+      ctx.beginPath();
+      ctx.moveTo(-3.6 * k, 0);
+      ctx.lineTo(1.6 * k, 0);
+      ctx.stroke();
+      if (state === SurferState.PADDLE || state === SurferState.RETURN) {
+        ctx.fillStyle = figure;
+        for (const s of [-1, 1]) {
+          ctx.beginPath();
+          ctx.arc(1.9 * k, s * 2.6 * k, 0.85 * k, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
     ctx.restore();
     if (isPlayer) {
       ctx.fillStyle = '#ffffff';

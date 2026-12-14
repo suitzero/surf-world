@@ -22,18 +22,46 @@ import { normalizeSeed } from './prng.ts';
 export const DEFAULT_SWELL: SwellParams = { heightM: 1.8, periodS: 9, directionDeg: 8 };
 
 export const TUNING = {
-  /** Base paddling speed in m/s. */
-  paddleSpeed: 4.0,
+  /**
+   * Base paddling speed in m/s. Human-plausible: a strong prone paddler
+   * sustains ~1.5 m/s and sprints ~2.5-3. Was 4.0, which made paddling as
+   * fast as riding (2026-12-14 playtest: "paddling and riding feel the
+   * same") — riding now runs at the wave-face speed, several times this.
+   */
+  paddleSpeed: 2.8,
+  /** Ride speed = local wave speed * this factor, clamped to [rideSpeedMin, rideSpeedMax]. */
+  rideSpeedFactor: 1.3,
+  rideSpeedMin: 6.0,
+  rideSpeedMax: 12,
+  /**
+   * Takeoff acceleration: a fresh ride starts at (1 - rideRampDepth) of
+   * full ride speed and eases to full speed with this time constant (s),
+   * so the wave visibly picks the rider up instead of teleporting them
+   * to cruise speed on the first step.
+   */
+  rideRampDepth: 0.55,
+  rideRampTauSec: 0.45,
   /** Velocity blend rate toward target paddle velocity (1/s). */
   paddleAccelRate: 8,
-  /** Stamina drained per second while actively paddling. */
-  staminaDrainPerSec: 7,
+  /**
+   * Stamina drained per second while actively paddling. Was 7 when the
+   * paddle speed was a 4.0 m/s sprint; at the human-plausible 2.8 m/s
+   * cruise the same drain left agents below the low-stamina threshold
+   * (and at half speed) most of the time, which cost more catches than
+   * the slower top speed did (measured 2026-12-14: beach F1 avg
+   * 15.0 -> 11.3). Scaled to the new cruise effort.
+   */
+  staminaDrainPerSec: 4.2,
   /** Stamina regenerated per second while resting/waiting. */
-  staminaRegenPerSec: 5,
+  staminaRegenPerSec: 6,
   /** Stamina level below which paddle speed is reduced. */
   staminaLowThreshold: 15,
-  /** Paddle speed multiplier applied below staminaLowThreshold. */
-  staminaLowFactor: 0.5,
+  /**
+   * Paddle speed multiplier applied below staminaLowThreshold. Was 0.5;
+   * a tired paddler is slower, not half-speed, and at the 2.8 m/s cruise
+   * the 0.5 factor was the main catch-rate cost (see staminaDrainPerSec).
+   */
+  staminaLowFactor: 0.7,
   /** Minimum effective water depth (m) required for takeoff. */
   takeoffMinDepth: 0.8,
   /** Minimum wave height-to-depth ratio required for takeoff. */
@@ -410,9 +438,12 @@ function stepSurfer(world: WorldState, i: number, input: SurferInput, dt: number
       break;
     }
     case SurferState.TAKEOFF: {
-      // Short pop-up: drift shoreward with the face, then riding.
+      // Short pop-up: the wave shoves the board shoreward as it stands
+      // the rider up (target 3.6 m/s, up from a gentle 2.2 drift) — the
+      // first half of the takeoff acceleration; the ride ramp below is
+      // the second half.
       vx *= 0.9;
-      vy += (2.2 - vy) * Math.min(1, 8 * dt);
+      vy += (3.6 - vy) * Math.min(1, 8 * dt);
       if (st >= TUNING.takeoffTime) {
         // Adjudicate right-of-way before transitioning to RIDE: dropping in on
         // a surfer who owns the wave wipes out immediately with no catch/score.
@@ -450,7 +481,17 @@ function stepSurfer(world: WorldState, i: number, input: SurferInput, dt: number
       break;
     }
     case SurferState.RIDE: {
-      const rideSpeed = Math.max(2.4, Math.min(6.5, local.speed * 0.8));
+      // Ride at the wave's own speed (slightly above the local phase
+      // speed: a rider trims down the face, faster than the crest's
+      // cross-shore advance), eased in by the takeoff ramp so the first
+      // second of the ride accelerates instead of snapping to cruise.
+      const cruiseSpeed = Math.max(
+        TUNING.rideSpeedMin,
+        Math.min(TUNING.rideSpeedMax, local.speed * TUNING.rideSpeedFactor)
+      );
+      const ramp =
+        1 - TUNING.rideRampDepth * Math.exp(-world.surferRideTime[i] / TUNING.rideRampTauSec);
+      const rideSpeed = cruiseSpeed * ramp;
       vx = world.rideDirX[i] * rideSpeed + input.moveX * 1.2;
       // Ride the face: track the cross-shore position of the strongest face
       // in this column, so the rider stays on the slope as it translates

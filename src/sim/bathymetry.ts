@@ -1,4 +1,4 @@
-import { GRID_H, GRID_W } from '../contracts/types.ts';
+import { CELL_M, GRID_H, GRID_W } from '../contracts/types.ts';
 import type { Bathymetry, BathymetryKind } from '../contracts/types.ts';
 import { SeededRng } from './prng.ts';
 
@@ -86,27 +86,71 @@ function genSandbar(rng: SeededRng, w: number, h: number, out: Float32Array): vo
 
 function genPoint(rng: SeededRng, w: number, h: number, out: Float32Array): void {
   const noise = makeNoise(rng, w, h, 8);
+  // Point-break geometry (redesigned 2026-12-14). The old version laid a
+  // wide shallow flat over the whole +x half; the flat was supercritical
+  // everywhere at once and merged into the ordinary beach break, so the
+  // "point" broke across the full 512 m width simultaneously (measured:
+  // breaking region 492 m wide, crest-arrival lag INCREASING toward the
+  // point, i.e. the point broke last). A real point break is a NARROW
+  // diagonal reef tongue off a headland:
+  //   - the headland (+x edge) juts offshore, dry at its seaward face;
+  //   - a reef ridge ~2.5 m deep runs diagonally from the tip of the
+  //     point (offshore, +x) down-coast and shoreward to its inside end;
+  //   - depth falls off steeply on both sides of the ridge, with a
+  //     deeper channel between the ridge and the beach, so waves break
+  //     ONLY along the ridge line.
+  // A shoreward-travelling crest meets the ridge first at its offshore
+  // tip and the intersection then travels down the line: one takeoff
+  // point, peeling consistently toward -x.
+  const tipX = 0.93; // alongshore fraction of the point tip
+  const tipT = 0.3; // cross-shore fraction of the ridge at the tip
+  const endX = 0.34; // alongshore fraction where the ridge dies inside
+  const endT = 0.62; // cross-shore fraction at the inside end
   for (let y = 0; y < h; y++) {
     const t = y / (h - 1);
     for (let x = 0; x < w; x++) {
-      // Headland on the +x side: depth contours are pushed offshore there,
-      // so the shallow reef tongue reaches out and waves peel away from it.
-      const hx = smoothstep(0.42, 0.95, x / w);
-      let d = beachProfile(clamp(t + hx * 0.26, 0, 1));
-      // Reef flat on the point itself, feathered on every edge so depth
-      // contours curve instead of forming a rectangle: the weight fades in
-      // with hx and fades out at both t edges. The flat shallows toward the
-      // point tip (+hx) and toward shore (+t) and is deeper at its offshore
-      // edge, so the breaking ratio crosses its threshold along a smooth
-      // gradient instead of only at noise bumps.
-      const flatW =
-        smoothstep(0.48, 0.66, hx) *
-        smoothstep(0.14, 0.3, t) *
-        (1 - smoothstep(0.72, 0.88, t));
-      if (flatW > 0) {
-        const flat = 4.1 - (hx - 0.45) * 1.7 - (t - 0.2) * 1.1 + noise(x, y) * 0.18;
-        const target = Math.min(d, flat);
-        d = d + (target - d) * flatW;
+      const x01 = x / w;
+      // Headland: the shoreline is pushed offshore on the +x side. The
+      // shift is windowed to the shoreward band (t > ~0.4): offshore of
+      // that the water stays deep right up to the ridge tip. An earlier
+      // version shifted the profile at every t, laying a broad shallow
+      // apron over the whole +x approach — crest travel time (tau) to
+      // the tip grew so large that the point broke LAST and the peel ran
+      // backwards (measured 2026-12-14: onset at the inside end,
+      // sweeping toward +x at ~15 m/s).
+      const head = smoothstep(0.84, 1.0, x01) * smoothstep(0.38, 0.55, t);
+      let d = beachProfile(clamp(t + head * 0.3, 0, 1));
+      // Reef ridge along the diagonal tip -> inside end.
+      const fadeIn = smoothstep(endX - 0.05, endX + 0.04, x01);
+      const fadeOut = 1 - smoothstep(tipX + 0.01, tipX + 0.06, x01);
+      const wgt = fadeIn * fadeOut;
+      if (wgt > 0) {
+        const u = clamp((tipX - x01) / (tipX - endX), 0, 1);
+        const tr = tipT + (endT - tipT) * u;
+        // 2.3 m at the tip (highest breaking ratio: breaks first, most
+        // often) deepening to 3.2 m at the inside end, where the ratio
+        // falls to the breaking threshold and the wave dies. An earlier
+        // profile ran the ridge into the beach shallows (depth ~1 m,
+        // ratio > 3), which lit up as a second, independent shore break
+        // at the end of the line (measured 2026-12-14: half of all wave
+        // starts at u = 0.9 instead of the tip).
+        const ridgeDepth = 2.3 + 0.9 * u + 0.9 * smoothstep(0.75, 1.0, u);
+        const offM = Math.abs(t - tr) * (h - 1) * CELL_M; // metres off the centreline
+        const ridgeD = ridgeDepth + offM * 0.13;
+        const target = Math.min(d, ridgeD);
+        d = d + (target - d) * wgt;
+        // Inside channel: a deeper gutter shoreward of the ridge's
+        // inside half. Without it the bay at the end of the line sits at
+        // the beach profile's own near-critical depth (~3 m, ratio
+        // ~0.85) and lights up as an independent break (measured
+        // 2026-12-14: 5 of 17 wave starts at u = 1.0). The channel keeps
+        // the inside subcritical so the line is the only break.
+        if (u > 0.25) {
+          const chanT = tr + 0.09;
+          const chanDist = Math.abs(t - chanT) / 0.05;
+          const chan = Math.exp(-chanDist * chanDist) * smoothstep(0.25, 0.5, u) * (1 - smoothstep(0.92, 1.0, u) * 0.5);
+          d += 2.2 * chan * wgt;
+        }
       }
       out[y * w + x] = d + noise(x, y) * 0.15;
     }
