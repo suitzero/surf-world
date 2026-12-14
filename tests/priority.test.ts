@@ -201,7 +201,12 @@ describe('Priority (right-of-way) rules', () => {
       console.log(`multi-AI (4 agents, 3600 steps): catches=${catches}, dropins=${dropins}`);
 
       expect(dropins).toBeLessThanOrEqual(1);
-      expect(catches).toBeGreaterThanOrEqual(70);
+      // Catch floor recalibrated 2026-12-14: the old >= 70 was only
+      // reachable when most "rides" ended after a single step (0.05 s
+      // blips counted as catches). With ride quality fixed (see
+      // tests/catch_quality.test.ts), 4 agents in 3600 steps land ~40
+      // real catches; >= 30 keeps the floor meaningful.
+      expect(catches).toBeGreaterThanOrEqual(30);
     },
     60000
   );

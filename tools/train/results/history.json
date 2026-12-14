@@ -1,0 +1,86 @@
+[
+  {
+    "epoch": 1,
+    "train_mse_norm": 0.03325971491091574,
+    "val_mse_phys": 0.026761985076852714,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 74.3597724830006
+  },
+  {
+    "epoch": 2,
+    "train_mse_norm": 0.003783063910668716,
+    "val_mse_phys": 0.02722063654345225,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 71.86999215699961
+  },
+  {
+    "epoch": 3,
+    "train_mse_norm": 0.0021571007659076714,
+    "val_mse_phys": 0.028212512028256042,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 79.95042742999976
+  },
+  {
+    "epoch": 4,
+    "train_mse_norm": 0.0016342501044467402,
+    "val_mse_phys": 0.028411836413671544,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 78.73157773599996
+  },
+  {
+    "epoch": 5,
+    "train_mse_norm": 0.0013861951755340365,
+    "val_mse_phys": 0.02799780966469448,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 73.54685412299932
+  },
+  {
+    "epoch": 6,
+    "train_mse_norm": 0.001144932667618074,
+    "val_mse_phys": 0.026058783235557832,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 74.81326390000049
+  },
+  {
+    "epoch": 7,
+    "train_mse_norm": 0.0009909590480674524,
+    "val_mse_phys": 0.026847800351186737,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 71.9849621429994
+  },
+  {
+    "epoch": 8,
+    "train_mse_norm": 0.0010787284930605285,
+    "val_mse_phys": 0.02885689599317471,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 72.91644791899944
+  },
+  {
+    "epoch": 9,
+    "train_mse_norm": 0.0009081304434706302,
+    "val_mse_phys": 0.026268330768692262,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 73.86989535300017
+  },
+  {
+    "epoch": 10,
+    "train_mse_norm": 0.000784930008740048,
+    "val_mse_phys": 0.02614166452317014,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 74.0804494719996
+  },
+  {
+    "epoch": 11,
+    "train_mse_norm": 0.0007529429569937444,
+    "val_mse_phys": 0.02733392098603945,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 72.582086591
+  },
+  {
+    "epoch": 12,
+    "train_mse_norm": 0.0007247564647210917,
+    "val_mse_phys": 0.02891395590063704,
+    "persistence_mse_phys": 0.033583171690103726,
+    "epoch_wall_s": 74.65310217500064
+  }
+]

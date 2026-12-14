@@ -50,3 +50,66 @@ describe('P0 deterministic replay', () => {
     expect(replayWorld.stepCount).toBe(600);
   });
 });
+
+describe('state hash sensitivity (full-state raw-bit hash)', () => {
+  const options: CreateWorldOptions = {
+    bathymetry: 'sandbar',
+    swell: { heightM: 1.8, periodS: 9, directionDeg: 8 },
+    aiCount: 1,
+  };
+
+  function steppedWorld() {
+    const world = createWorld(options, 42);
+    for (let i = 0; i < 50; i++) {
+      stepWorld(world, [NO_INPUT, NO_INPUT]);
+    }
+    return world;
+  }
+
+  /** Next representable float32 value above v (one ULP step). */
+  function nextFloat32(v: number): number {
+    const f = new Float32Array(1);
+    const u = new Uint32Array(f.buffer);
+    f[0] = v;
+    u[0] = (u[0] + 1) >>> 0;
+    return f[0];
+  }
+
+  it('identical worlds hash identically', () => {
+    expect(hashWorldState(steppedWorld())).toBe(hashWorldState(steppedWorld()));
+  });
+
+  it('changes when the surfer position moves by one float32 ULP', () => {
+    const world = steppedWorld();
+    const before = hashWorldState(world);
+    world.surferX[0] = nextFloat32(world.surferX[0]);
+    expect(hashWorldState(world)).not.toBe(before);
+  });
+
+  it('changes when two different foam cells are swapped', () => {
+    const world = steppedWorld();
+    const foam = world.ocean.foam;
+    foam[10] = 0.25;
+    foam[20] = 0.75;
+    const before = hashWorldState(world);
+    const tmp = foam[10];
+    foam[10] = foam[20];
+    foam[20] = tmp;
+    expect(hashWorldState(world)).not.toBe(before);
+  });
+
+  it('changes when a wave/ocean parameter changes', () => {
+    const world = steppedWorld();
+    const before = hashWorldState(world);
+    world.swell.heightM += 0.1;
+    expect(hashWorldState(world)).not.toBe(before);
+  });
+
+  it('changes when the ocean phase field changes in one cell', () => {
+    const world = steppedWorld();
+    const before = hashWorldState(world);
+    const cosPhase = world.ocean.cosPhase;
+    cosPhase[100] = nextFloat32(cosPhase[100]);
+    expect(hashWorldState(world)).not.toBe(before);
+  });
+});

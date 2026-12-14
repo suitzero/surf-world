@@ -1,0 +1,231 @@
+{
+  "machine": {
+    "cpu": "AMD EPYC 9D25 126-Core Processor",
+    "platform": "linux",
+    "arch": "x64"
+  },
+  "episodes": [
+    {
+      "file": "ep00-beach-seed200000.bin",
+      "kind": "beach",
+      "seed": 200000,
+      "swell": {
+        "heightM": 2.1,
+        "periodS": 10,
+        "directionDeg": 6
+      },
+      "levels": [
+        {
+          "cellM": 4,
+          "gridW": 128,
+          "gridH": 96,
+          "substepsPerStep": 3,
+          "costRunsS": [
+            0.17578339900000015,
+            0.14329287999999996,
+            0.1426601209999999
+          ],
+          "costMedianS": 0.14329287999999996,
+          "fieldMSE": 0.00021293724995079537
+        },
+        {
+          "cellM": 8,
+          "gridW": 64,
+          "gridH": 48,
+          "substepsPerStep": 2,
+          "costRunsS": [
+            0.0338047610000001,
+            0.03382431999999994,
+            0.03094340699999998
+          ],
+          "costMedianS": 0.0338047610000001,
+          "fieldMSE": 0.04996507250495098
+        },
+        {
+          "cellM": 16,
+          "gridW": 32,
+          "gridH": 24,
+          "substepsPerStep": 1,
+          "costRunsS": [
+            0.005654086000000007,
+            0.005592221999999992,
+            0.00556500200000005
+          ],
+          "costMedianS": 0.005592221999999992,
+          "fieldMSE": 0.17866492103007003
+        }
+      ],
+      "sanityCheck": {
+        "mse": 0,
+        "maxAbsDiff": 0
+      }
+    },
+    {
+      "file": "ep02-sandbar-seed200010.bin",
+      "kind": "sandbar",
+      "seed": 200010,
+      "swell": {
+        "heightM": 2.1,
+        "periodS": 10,
+        "directionDeg": 6
+      },
+      "levels": [
+        {
+          "cellM": 4,
+          "gridW": 128,
+          "gridH": 96,
+          "substepsPerStep": 3,
+          "costRunsS": [
+            0.1453274140000001,
+            0.14706111600000032,
+            0.1615314309999999
+          ],
+          "costMedianS": 0.14706111600000032,
+          "fieldMSE": 0.00016203999964108874
+        },
+        {
+          "cellM": 8,
+          "gridW": 64,
+          "gridH": 48,
+          "substepsPerStep": 2,
+          "costRunsS": [
+            0.031108614999999645,
+            0.031454424000000016,
+            0.031050337000000126
+          ],
+          "costMedianS": 0.031108614999999645,
+          "fieldMSE": 0.05099778904511859
+        },
+        {
+          "cellM": 16,
+          "gridW": 32,
+          "gridH": 24,
+          "substepsPerStep": 1,
+          "costRunsS": [
+            0.0059965190000002624,
+            0.00583878199999981,
+            0.005844690999999784
+          ],
+          "costMedianS": 0.005844690999999784,
+          "fieldMSE": 0.17013047945164309
+        }
+      ]
+    },
+    {
+      "file": "ep04-point-seed200020.bin",
+      "kind": "point",
+      "seed": 200020,
+      "swell": {
+        "heightM": 2.1,
+        "periodS": 10,
+        "directionDeg": 6
+      },
+      "levels": [
+        {
+          "cellM": 4,
+          "gridW": 128,
+          "gridH": 96,
+          "substepsPerStep": 3,
+          "costRunsS": [
+            0.15533844700000007,
+            0.13838836999999968,
+            0.1453524309999998
+          ],
+          "costMedianS": 0.1453524309999998,
+          "fieldMSE": 0.0001904707539673097
+        },
+        {
+          "cellM": 8,
+          "gridW": 64,
+          "gridH": 48,
+          "substepsPerStep": 2,
+          "costRunsS": [
+            0.030848515000000135,
+            0.030567281999999977,
+            0.03162331700000004
+          ],
+          "costMedianS": 0.030848515000000135,
+          "fieldMSE": 0.050301934539512067
+        },
+        {
+          "cellM": 16,
+          "gridW": 32,
+          "gridH": 24,
+          "substepsPerStep": 1,
+          "costRunsS": [
+            0.006353565000000345,
+            0.005649888999999803,
+            0.006294616000000133
+          ],
+          "costMedianS": 0.006294616000000133,
+          "fieldMSE": 0.1711526577383829
+        }
+      ]
+    },
+    {
+      "file": "ep06-reef-seed200030.bin",
+      "kind": "reef",
+      "seed": 200030,
+      "swell": {
+        "heightM": 2.1,
+        "periodS": 10,
+        "directionDeg": 6
+      },
+      "levels": [
+        {
+          "cellM": 4,
+          "gridW": 128,
+          "gridH": 96,
+          "substepsPerStep": 3,
+          "costRunsS": [
+            0.16029668899999933,
+            0.15192429399999946,
+            0.14924458299999968
+          ],
+          "costMedianS": 0.15192429399999946,
+          "fieldMSE": 0.00018634880553815224
+        },
+        {
+          "cellM": 8,
+          "gridW": 64,
+          "gridH": 48,
+          "substepsPerStep": 2,
+          "costRunsS": [
+            0.033896639000000506,
+            0.03452407099999982,
+            0.03661915500000032
+          ],
+          "costMedianS": 0.03452407099999982,
+          "fieldMSE": 0.0644089068036158
+        },
+        {
+          "cellM": 16,
+          "gridW": 32,
+          "gridH": 24,
+          "substepsPerStep": 1,
+          "costRunsS": [
+            0.006107134999999289,
+            0.0059446609999995416,
+            0.006186504000000241
+          ],
+          "costMedianS": 0.006107134999999289,
+          "fieldMSE": 0.22034413188349827
+        }
+      ]
+    }
+  ],
+  "aggregate": {
+    "4": {
+      "meanCostMedianS": 0.1469076802499999,
+      "meanFieldMSE": 0.00018794920227433652
+    },
+    "8": {
+      "meanCostMedianS": 0.032571490499999925,
+      "meanFieldMSE": 0.053918425723299364
+    },
+    "16": {
+      "meanCostMedianS": 0.005959665999999799,
+      "meanFieldMSE": 0.18507304752589854
+    }
+  }
+}

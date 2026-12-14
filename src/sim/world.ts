@@ -50,6 +50,14 @@ export const TUNING = {
   insideGraceTime: 1.0,
   /** Duration of the takeoff pop-up state in seconds. */
   takeoffTime: 0.35,
+  /**
+   * Seconds a fresh ride is protected from the face-ahead exit check.
+   * Without this, most rides ended on their first step: the face sample
+   * 7 m along the peel is a single instant, and a rider who just popped
+   * up has not yet driven onto the face line (measured: 151 of 249 ride
+   * ends were <= 0.15 s, every one via the face-ahead branch).
+   */
+  rideGraceSec: 0.6,
   /** Duration of the wipeout state in seconds. */
   wipeoutTime: 2.2,
   /** Duration of the kickout state in seconds. */
@@ -481,7 +489,7 @@ function stepSurfer(world: WorldState, i: number, input: SurferInput, dt: number
         local.ratio < 0.4;
       if (local.depth < 0.55 || world.surferRideTime[i] > 25) {
         setState(world, i, SurferState.KICKOUT);
-      } else if (!faceAhead || faceGone) {
+      } else if (world.surferRideTime[i] > TUNING.rideGraceSec && (!faceAhead || faceGone)) {
         // Wipe out only when properly buried in whitewater; at the foam
         // edge the rider can still kick out over the back.
         if (local.foam > 0.8) {

@@ -116,6 +116,16 @@ describe('Wave face field (F1)', () => {
  * sandbar/beach by more than ~10%. Assertions sit below the measured
  * after-values (point 37.8, reef 23.0, sandbar 24.5, beach 29.0) with
  * margin; the sim is deterministic, so these are stable.
+ *
+ * Recalibrated 2026-12-14 (ride-quality fix): those counts were inflated
+ * by one-step "blip" rides — the median ride lasted 0.05 s, so the bars
+ * counted pops, not surfing. The ride-exit grace (sim) plus the rule
+ * agent's face-continuity gate trade raw count for sustained rides:
+ * re-measured on this harness: point 17.8, reef 15.8, sandbar 10.3,
+ * beach 15.0 rides per AI per 3 min, with median ride ~4-5 s and ride
+ * time share up (see tests/catch_quality.test.ts, which guards duration
+ * so this bar cannot be re-inflated by blips). Bars sit ~10-15% below
+ * the re-measured values, same margin style as before.
  */
 function aiRides(kind: BathymetryKind, seed: number): number[] {
   const aiCount = 4;
@@ -139,10 +149,10 @@ function aiRides(kind: BathymetryKind, seed: number): number[] {
 
 describe('AI catch rates after the face fix (F1 bars)', () => {
   const bars: { kind: BathymetryKind; minAvg: number }[] = [
-    { kind: 'point', minAvg: 33 },
-    { kind: 'reef', minAvg: 20 },
-    { kind: 'sandbar', minAvg: 22 },
-    { kind: 'beach', minAvg: 26 },
+    { kind: 'point', minAvg: 15 },
+    { kind: 'reef', minAvg: 14 },
+    { kind: 'sandbar', minAvg: 9 },
+    { kind: 'beach', minAvg: 13 },
   ];
   for (const { kind, minAvg } of bars) {
     it(

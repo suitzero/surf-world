@@ -1,5 +1,6 @@
 import { CELL_M, NO_INPUT, SurferState } from '../contracts/types.ts';
 import type { SurferInput, WorldState } from '../contracts/types.ts';
+import { BREAKING_RATIO_MAX } from '../sim/ocean.ts';
 import { distanceToPeak, findPriorityConflict, sampleOcean, takeoffQuality } from '../sim/world.ts';
 
 /**
@@ -58,8 +59,12 @@ export class RuleAgent {
       }
     }
 
-    // Opportunistic takeoff: a face is under us right now.
-    if (takeoffQuality(world, x, y)) {
+    // Opportunistic takeoff: a face is under us right now AND it continues
+    // along the peel. A face that dies within a few metres ends the ride
+    // almost immediately (the sim's ride-exit check samples the face ~7 m
+    // ahead), so on a dying section keep paddling for a better one instead
+    // of popping up into a one-step ride.
+    if (takeoffQuality(world, x, y) && this.faceContinues(world, x, y)) {
       return { moveX: 0, moveY: 0.8, takeoff: true };
     }
 
@@ -98,6 +103,26 @@ export class RuleAgent {
     }
     if (dist < 3) return NO_INPUT; // at the peak: wait for the wave
     return { moveX: dx / dist, moveY: dy / dist, takeoff: false };
+  }
+
+  /**
+   * Does the wave face continue ~7 m along the peel (either direction)?
+   * Probes the same offsets the sim's ride-exit check uses (ride direction
+   * normalized from (±0.9, 0.45), sampled 7 m out), with the same
+   * face-ahead expression, using only current observable field values.
+   */
+  private faceContinues(world: WorldState, x: number, y: number): boolean {
+    for (const s of [-1, 1]) {
+      const a = sampleOcean(world, x + s * 6.3, y + 3.1);
+      if (
+        a.breaking ||
+        a.face >= 0.18 ||
+        (a.ratio >= 0.45 && a.ratio <= BREAKING_RATIO_MAX && a.cosPhase > 0)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

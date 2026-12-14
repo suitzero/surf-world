@@ -1,12 +1,12 @@
 import './style.css';
 import { initAudio, isMuted, playSfx, setMuted, startBgm } from './audio/audioEngine.ts';
-import { SurferState, WORLD_H_M, WORLD_W_M } from './contracts/types.ts';
+import { NO_INPUT, SurferState, WORLD_H_M, WORLD_W_M } from './contracts/types.ts';
 import type { Bathymetry, BathymetryKind, SurferInput, WorldState } from './contracts/types.ts';
 import { initTerrainStudio } from './editor/terrainStudio.ts';
 import { initOceanLab } from './lab/oceanLab.ts';
 import { RuleAgent } from './policies/ruleAgent.ts';
 import type { CameraMode } from './render/camera.ts';
-import { SurfRenderer } from './render/canvasRenderer.ts';
+import { SurfRenderer, surferColor, surferLabel } from './render/canvasRenderer.ts';
 import { createWorld, stepWorld } from './sim/world.ts';
 
 function getEl<T extends HTMLElement>(id: string): T {
@@ -29,7 +29,8 @@ const CAMERA_KEY = 'surf-world-camera-mode';
 
 function loadCameraMode(): CameraMode {
   try {
-    return localStorage.getItem(CAMERA_KEY) === 'full' ? 'full' : 'follow';
+    const saved = localStorage.getItem(CAMERA_KEY);
+    return saved === 'full' || saved === 'spectator' ? saved : 'follow';
   } catch {
     return 'follow';
   }
@@ -80,6 +81,13 @@ const seedLabel = getEl<HTMLElement>('seed-label');
 const btnCamera = getEl<HTMLButtonElement>('btn-camera');
 const btnSound = getEl<HTMLButtonElement>('btn-sound');
 const rideBanner = getEl<HTMLElement>('ride-banner');
+const catchBanner = getEl<HTMLElement>('catch-banner');
+const eventFeed = getEl<HTMLElement>('event-feed');
+const startOverlay = getEl<HTMLElement>('start-overlay');
+const btnStart = getEl<HTMLButtonElement>('btn-start');
+const btnStartBig = getEl<HTMLButtonElement>('btn-start-big');
+const btnZoomIn = getEl<HTMLButtonElement>('btn-zoom-in');
+const btnZoomOut = getEl<HTMLButtonElement>('btn-zoom-out');
 
 function setStatus(msg: string): void {
   statusMsg.textContent = msg;
@@ -88,7 +96,11 @@ function setStatus(msg: string): void {
 function syncCameraButton(): void {
   if (!renderer) return;
   btnCamera.textContent =
-    renderer.cameraMode === 'follow' ? '📷 CAMERA: FOLLOW' : '📷 CAMERA: FULL';
+    renderer.cameraMode === 'follow'
+      ? '📷 CAMERA: FOLLOW'
+      : renderer.cameraMode === 'spectator'
+        ? '📷 CAMERA: SPECTATOR'
+        : '📷 CAMERA: FULL';
 }
 
 function toggleCamera(): void {
@@ -123,6 +135,39 @@ btnSound.addEventListener('click', () => {
   setMuted(!isMuted());
   syncSoundButton();
 });
+btnZoomIn.addEventListener('click', () => {
+  renderer?.zoomBy(1.3);
+  playSfx('click');
+});
+btnZoomOut.addEventListener('click', () => {
+  renderer?.zoomBy(1 / 1.3);
+  playSfx('click');
+});
+
+// --- Human play session ---
+// Until START is pressed the human surfer idles and the spectator camera
+// watches the AI (attract mode). START rebuilds the world and hands over
+// control with the follow camera.
+let started = false;
+
+function startPlay(): void {
+  started = true;
+  startOverlay.hidden = true;
+  buildWorld();
+  renderer?.setCameraMode('follow');
+  saveCameraMode('follow');
+  syncCameraButton();
+  renderer?.snapToPlayer(world);
+  setStatus('🏄 You are in! Paddle with WASD / arrows / drag — SPACE (or paddle ↓) on a face to take off.');
+  playSfx('click');
+}
+
+btnStart.addEventListener('click', startPlay);
+btnStartBig.addEventListener('click', startPlay);
+
+// Attract mode on load: spectator camera until the human starts.
+renderer.setCameraMode('spectator');
+syncCameraButton();
 
 // --- Player input: keyboard + pointer drag ---
 const heldKeys = new Set<string>();
@@ -140,25 +185,59 @@ function canvasToWorld(clientX: number, clientY: number): { x: number; y: number
   };
 }
 
+// Multi-pointer tracking: one pointer = paddle drag, two = pinch zoom.
+const activePointers = new Map<number, { x: number; y: number }>();
+let pinchDist = 0;
+
+function currentPinchDist(): number {
+  const pts = [...activePointers.values()];
+  return pts.length === 2 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 0;
+}
+
 canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   canvas.setPointerCapture(e.pointerId);
-  pointerActive = true;
-  const p = canvasToWorld(e.clientX, e.clientY);
-  pointerX = p.x;
-  pointerY = p.y;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    pinchDist = currentPinchDist();
+    pointerActive = false; // pinch replaces the paddle drag
+  } else if (activePointers.size === 1) {
+    pointerActive = true;
+    const p = canvasToWorld(e.clientX, e.clientY);
+    pointerX = p.x;
+    pointerY = p.y;
+  }
 });
 canvas.addEventListener('pointermove', (e) => {
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const d = currentPinchDist();
+    if (pinchDist > 0 && d > 0) renderer?.zoomBy(d / pinchDist);
+    pinchDist = d;
+    return;
+  }
   if (!pointerActive) return;
   const p = canvasToWorld(e.clientX, e.clientY);
   pointerX = p.x;
   pointerY = p.y;
 });
-const endPointer = (): void => {
-  pointerActive = false;
+const endPointer = (e: PointerEvent): void => {
+  activePointers.delete(e.pointerId);
+  if (activePointers.size < 2) pinchDist = 0;
+  if (activePointers.size === 0) pointerActive = false;
 };
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
+
+canvas.addEventListener(
+  'wheel',
+  (e) => {
+    e.preventDefault();
+    renderer?.zoomBy(Math.exp(-e.deltaY * 0.0012));
+  },
+  { passive: false }
+);
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') {
@@ -300,6 +379,58 @@ function updateRideBanner(): void {
   }
 }
 
+// --- Catch announcements (any surfer) ---
+// A catch = entering RIDE. The user could not tell whether the AI were
+// catching waves, so every catch gets a big banner plus a feed entry.
+let catchWorld: WorldState | null = null;
+const prevSurferStates = new Uint8Array(9);
+let catchBannerUntil = 0;
+
+function simClock(t: number): string {
+  const m = Math.floor(t / 60);
+  const s = Math.floor(t % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function announceCatch(i: number): void {
+  const label = surferLabel(i);
+  catchBanner.textContent =
+    i === 0 ? '🌊 CAUGHT! YOU are riding!' : `🌊 CAUGHT! ${label} is riding!`;
+  catchBanner.style.borderColor = surferColor(i);
+  catchBannerUntil = performance.now() + 2400;
+  catchBanner.hidden = false;
+  const item = document.createElement('div');
+  item.className = 'event-item';
+  item.style.borderLeftColor = surferColor(i);
+  item.textContent = `🏄 ${label} caught a wave · ${simClock(world.time)}`;
+  eventFeed.prepend(item);
+  while (eventFeed.children.length > 6) {
+    eventFeed.lastElementChild?.remove();
+  }
+}
+
+function updateCatchEvents(): void {
+  if (world !== catchWorld) {
+    catchWorld = world;
+    prevSurferStates.set(world.surferState);
+    catchBannerUntil = 0;
+    catchBanner.hidden = true;
+    eventFeed.replaceChildren();
+    return;
+  }
+  for (let i = 0; i < world.numSurfers; i++) {
+    const now = world.surferState[i] as SurferState;
+    if (now === SurferState.RIDE && prevSurferStates[i] !== SurferState.RIDE) {
+      announceCatch(i);
+    }
+    prevSurferStates[i] = now;
+  }
+  if (catchBannerUntil > 0 && performance.now() >= catchBannerUntil) {
+    catchBanner.hidden = true;
+    catchBannerUntil = 0;
+  }
+}
+
 function updateHud(): void {
   hudScore.textContent = String(Math.round(world.surferScore[0]));
   hudCatches.textContent = String(world.surferCatches[0]);
@@ -334,7 +465,7 @@ function frame(now: number): void {
   const t0 = performance.now();
   while (accumulator >= dt && steps < 12) {
     const inputs: SurferInput[] = new Array(world.numSurfers);
-    inputs[0] = playerInput();
+    inputs[0] = started ? playerInput() : NO_INPUT;
     const playerState = world.surferState[0] as SurferState;
     if (
       (inputs[0].moveX !== 0 || inputs[0].moveY !== 0) &&
@@ -356,6 +487,7 @@ function frame(now: number): void {
   renderer?.render(world, elapsed);
   updateHud();
   updateRideBanner();
+  updateCatchEvents();
   fpsFrames++;
   fpsTime += elapsed;
   if (fpsTime >= 0.5) {

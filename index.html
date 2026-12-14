@@ -52,6 +52,18 @@
       <div class="canvas-stage">
         <canvas id="surf-canvas" width="768" height="576" aria-label="Top-down surfing ocean"></canvas>
         <div id="ride-banner" class="ride-banner" hidden></div>
+        <div id="catch-banner" class="catch-banner" hidden></div>
+        <div id="event-feed" class="event-feed" aria-label="Wave catch feed"></div>
+        <div class="zoom-controls" role="group" aria-label="Camera zoom">
+          <button id="btn-zoom-in" type="button" aria-label="Zoom in">＋</button>
+          <button id="btn-zoom-out" type="button" aria-label="Zoom out">－</button>
+        </div>
+        <div id="start-overlay" class="start-overlay">
+          <div class="start-title">🌊 AI SURF WORLD</div>
+          <p class="start-sub">The AI are already out there catching waves. Jump in?</p>
+          <button id="btn-start-big" type="button">▶ START — SURF AS THE HUMAN</button>
+          <p class="start-hint">WASD / arrows / drag to paddle · SPACE to take off · scroll or pinch to zoom</p>
+        </div>
       </div>
 
       <section class="controls" aria-label="World controls">
@@ -83,6 +95,9 @@
         <div class="control-group">
           <label for="rng-ai">AI surfers <strong id="val-ai">3</strong></label>
           <input id="rng-ai" type="range" min="0" max="8" step="1" value="3" />
+        </div>
+        <div class="control-group">
+          <button id="btn-start" type="button">🏄 START — PLAY AS HUMAN</button>
         </div>
         <div class="control-group">
           <button id="btn-restart" type="button">↻ RESTART (NEW SEED)</button>
@@ -190,7 +205,7 @@
 
       <p class="hint">
         Paddle: WASD / arrow keys or touch-drag on the ocean. Paddle toward shore (↓ / S)
-        on a steep face — or press SPACE — to take off. Ride the peel, don't sit in the foam. Press C (or the CAMERA button) to toggle follow / full-world camera. Press the SOUND button to mute. Sound starts after your first tap or key press.
+        on a steep face — or press SPACE — to take off. Ride the peel, don't sit in the foam. Press C (or the CAMERA button) to cycle follow / spectator / full-world camera — spectator mode auto-follows whoever is riding and zooms in on the ride. Zoom with the ＋/－ buttons, the mouse wheel, or a two-finger pinch. Every catch flashes a CAUGHT banner and lands in the feed at the top-left of the ocean. Press the SOUND button to mute. Sound starts after your first tap or key press.
       </p>
     </div>
     <script type="module" src="/src/main.ts"></script>

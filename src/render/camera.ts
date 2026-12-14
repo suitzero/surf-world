@@ -1,25 +1,93 @@
-import { WORLD_H_M, WORLD_W_M } from '../contracts/types.ts';
+import { SurferState, WORLD_H_M, WORLD_W_M } from '../contracts/types.ts';
+import type { WorldState } from '../contracts/types.ts';
 
-export type CameraMode = 'follow' | 'full';
+export type CameraMode = 'follow' | 'full' | 'spectator';
 
 export interface CameraState {
   mode: CameraMode;
   cx: number;
   cy: number;
+  /** Current magnification (1 = default framing). Eased toward zoomTarget. */
+  zoom: number;
+  /** Magnification the camera eases toward (buttons / wheel / pinch / spectator director). */
+  zoomTarget: number;
 }
 
 export const FOLLOW_VIEW_H_M = WORLD_H_M * 0.45;
+
+/** Zoom bounds: 0.55x pulls back to a wide view, 3.2x is a tight close-up. */
+export const ZOOM_MIN = 0.55;
+export const ZOOM_MAX = 3.2;
+/** Spectator framing: pushed in while the followed surfer rides, wider while waiting. */
+export const SPECTATOR_RIDE_ZOOM = 1.9;
+export const SPECTATOR_IDLE_ZOOM = 0.85;
 
 export function createCamera(mode: CameraMode): CameraState {
   return {
     mode,
     cx: WORLD_W_M / 2,
     cy: WORLD_H_M / 2,
+    zoom: 1,
+    zoomTarget: 1,
   };
 }
 
+export function clampZoom(zoom: number): number {
+  return zoom < ZOOM_MIN ? ZOOM_MIN : zoom > ZOOM_MAX ? ZOOM_MAX : zoom;
+}
+
+export function setZoom(cam: CameraState, zoom: number): void {
+  cam.zoomTarget = clampZoom(zoom);
+}
+
+export function zoomBy(cam: CameraState, factor: number): void {
+  setZoom(cam, cam.zoomTarget * factor);
+}
+
+/** Ease the current zoom toward the target (same damping as pan). */
+export function updateZoom(cam: CameraState, dt: number): void {
+  if (dt <= 0) {
+    cam.zoom = cam.zoomTarget;
+    return;
+  }
+  const k = 1 - Math.exp(-dt / 0.18);
+  cam.zoom += (cam.zoomTarget - cam.zoom) * k;
+  if (Math.abs(cam.zoomTarget - cam.zoom) < 0.001) cam.zoom = cam.zoomTarget;
+}
+
 export function viewHeightM(cam: CameraState): number {
-  return cam.mode === 'full' ? WORLD_H_M : FOLLOW_VIEW_H_M;
+  const base = cam.mode === 'full' ? WORLD_H_M : FOLLOW_VIEW_H_M;
+  return base / cam.zoom;
+}
+
+/**
+ * Spectator director: choose which surfer the spectator camera watches.
+ * Stays with the current target while it is taking off or riding; otherwise
+ * picks the rider with the longest current ride, then anyone taking off,
+ * then keeps the previous target (or the player when there is none).
+ */
+export function pickSpectatorTarget(world: WorldState, current: number): number {
+  const valid = current >= 0 && current < world.numSurfers;
+  if (valid) {
+    const s = world.surferState[current] as SurferState;
+    if (s === SurferState.RIDE || s === SurferState.TAKEOFF) return current;
+  }
+  let best = -1;
+  let bestRide = -1;
+  for (let i = 0; i < world.numSurfers; i++) {
+    if (
+      world.surferState[i] === SurferState.RIDE &&
+      world.surferRideTime[i] > bestRide
+    ) {
+      bestRide = world.surferRideTime[i];
+      best = i;
+    }
+  }
+  if (best >= 0) return best;
+  for (let i = 0; i < world.numSurfers; i++) {
+    if (world.surferState[i] === SurferState.TAKEOFF) return i;
+  }
+  return valid ? current : 0;
 }
 
 export function viewRect(
@@ -88,6 +156,7 @@ export function updateCamera(
     cam.cx += (goalX - cam.cx) * k;
     cam.cy += (goalY - cam.cy) * k;
   }
+  updateZoom(cam, dt);
 
   const rect = viewRect(cam, aspect);
   const halfW = rect.w / 2;

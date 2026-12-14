@@ -9,35 +9,123 @@ function mix(h: number, v: number): number {
   return Math.imul(h ^ (v >>> 0), FNV_PRIME) >>> 0;
 }
 
-function mixFloat(h: number, v: number): number {
-  const q = Math.round(v * 4096);
-  h = mix(h, q | 0);
-  return mix(h, (q / 4294967296) | 0);
+const f64Scratch = new Float64Array(1);
+const f64Bits = new Uint32Array(f64Scratch.buffer);
+
+/** Mix the exact IEEE-754 bits of a float64 value (both 32-bit halves). */
+function mixFloat64(h: number, v: number): number {
+  f64Scratch[0] = v;
+  h = mix(h, f64Bits[0]);
+  return mix(h, f64Bits[1]);
 }
 
-/** Deterministic 32-bit FNV-1a hash over step/PRNG state, surfers, and foam. */
+function mixString(h: number, s: string): number {
+  h = mix(h, s.length);
+  for (let i = 0; i < s.length; i++) {
+    h = mix(h, s.charCodeAt(i));
+  }
+  return h;
+}
+
+/** Mix every element of a Float32Array as its raw 32-bit pattern, in order. */
+function mixFloat32Array(h: number, arr: Float32Array): number {
+  h = mix(h, arr.length);
+  const bits = new Uint32Array(arr.buffer, arr.byteOffset, arr.length);
+  for (let i = 0; i < bits.length; i++) {
+    h = mix(h, bits[i]);
+  }
+  return h;
+}
+
+function mixUint8Array(h: number, arr: Uint8Array): number {
+  h = mix(h, arr.length);
+  for (let i = 0; i < arr.length; i++) {
+    h = mix(h, arr[i]);
+  }
+  return h;
+}
+
+function mixUint16Array(h: number, arr: Uint16Array): number {
+  h = mix(h, arr.length);
+  for (let i = 0; i < arr.length; i++) {
+    h = mix(h, arr[i]);
+  }
+  return h;
+}
+
+/**
+ * Deterministic 32-bit FNV-1a hash over the FULL simulation state as raw bits:
+ * step/PRNG/time, config, swell, bathymetry, every ocean field per cell
+ * (including wave phase via cosPhase and the foam field per cell, not a sum),
+ * and every per-surfer field. No value is rounded or quantized before hashing,
+ * so any single-bit change anywhere in the state changes the hash.
+ */
 export function hashWorldState(world: WorldState): number {
   let h = FNV_OFFSET_BASIS;
+  h = mix(h, world.seed);
   h = mix(h, world.stepCount);
   h = mix(h, world.rngState);
+  h = mixFloat64(h, world.time);
+  h = mix(h, world.numSurfers);
 
-  for (let i = 0; i < world.numSurfers; i++) {
-    h = mix(h, world.surferState[i]);
-    h = mixFloat(h, world.surferX[i]);
-    h = mixFloat(h, world.surferY[i]);
-    h = mixFloat(h, world.surferVX[i]);
-    h = mixFloat(h, world.surferVY[i]);
-    h = mixFloat(h, world.surferStamina[i]);
-    h = mixFloat(h, world.surferScore[i]);
-  }
+  const config = world.config;
+  h = mix(h, config.gridW);
+  h = mix(h, config.gridH);
+  h = mixFloat64(h, config.cellM);
+  h = mixFloat64(h, config.dt);
+  h = mixFloat64(h, config.tideM);
+  h = mixString(h, config.bathymetry);
+  h = mix(h, config.aiCount);
 
-  const foam = world.ocean.foam;
-  let foamSum = 0;
-  for (let i = 0; i < foam.length; i++) {
-    foamSum = (foamSum + Math.round(foam[i] * 65536)) >>> 0;
-  }
-  h = mix(h, foamSum);
-  h = mix(h, foam.length);
+  const swell = world.swell;
+  h = mixFloat64(h, swell.heightM);
+  h = mixFloat64(h, swell.periodS);
+  h = mixFloat64(h, swell.directionDeg);
+
+  const bathy = world.bathy;
+  h = mixString(h, bathy.kind);
+  h = mix(h, bathy.seed);
+  h = mix(h, bathy.width);
+  h = mix(h, bathy.height);
+  h = mixFloat32Array(h, bathy.depth);
+
+  const ocean = world.ocean;
+  h = mixFloat32Array(h, ocean.tau);
+  h = mixFloat32Array(h, ocean.groupTau);
+  h = mixFloat32Array(h, ocean.speed);
+  h = mixFloat32Array(h, ocean.amp);
+  h = mixFloat32Array(h, ocean.depthEff);
+  h = mixFloat32Array(h, ocean.cosPhase);
+  h = mixFloat32Array(h, ocean.ratio);
+  h = mixUint8Array(h, ocean.breaking);
+  h = mixFloat32Array(h, ocean.foam);
+  h = mixFloat32Array(h, ocean.face);
+
+  h = mixFloat32Array(h, world.surferX);
+  h = mixFloat32Array(h, world.surferY);
+  h = mixFloat32Array(h, world.surferVX);
+  h = mixFloat32Array(h, world.surferVY);
+  h = mixFloat32Array(h, world.surferHeading);
+  h = mixUint8Array(h, world.surferState);
+  h = mixFloat32Array(h, world.surferStateTime);
+  h = mixFloat32Array(h, world.surferStamina);
+  h = mixFloat32Array(h, world.surferScore);
+  h = mixUint16Array(h, world.surferCatches);
+  h = mixUint16Array(h, world.surferWipeouts);
+  h = mixFloat32Array(h, world.surferRideTime);
+  h = mixFloat32Array(h, world.surferBestRide);
+  h = mixFloat32Array(h, world.surferInsideTime);
+  h = mixFloat32Array(h, world.rideDirX);
+  h = mixFloat32Array(h, world.rideDirY);
+  h = mixFloat32Array(h, world.surferTakeoffTime);
+  h = mixFloat32Array(h, world.surferTakeoffX);
+  h = mixFloat32Array(h, world.surferTakeoffY);
+  h = mixFloat32Array(h, world.surferPeakDist);
+  h = mixUint16Array(h, world.surferDropins);
+  h = mixUint16Array(h, world.surferKnockouts);
+  h = mixFloat32Array(h, world.surferKnockTime);
+  h = mixFloat32Array(h, world.surferRideScoreStart);
+  h = mixFloat32Array(h, world.surferBlockedTime);
   return h >>> 0;
 }
 

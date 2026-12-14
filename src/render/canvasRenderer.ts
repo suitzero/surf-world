@@ -2,10 +2,16 @@ import { CELL_M, SurferState, WORLD_H_M, WORLD_W_M } from '../contracts/types.ts
 import type { WorldState } from '../contracts/types.ts';
 import {
   createCamera,
+  pickSpectatorTarget,
   screenToWorld,
+  SPECTATOR_IDLE_ZOOM,
+  SPECTATOR_RIDE_ZOOM,
+  setZoom as setCameraZoom,
   updateCamera,
+  updateZoom,
   viewRect,
   worldToScreen,
+  zoomBy as zoomCameraBy,
 } from './camera.ts';
 import type { CameraMode, CameraState } from './camera.ts';
 import { ParticleKind, ParticleSystem } from './particles.ts';
@@ -61,6 +67,18 @@ export function depthColor(d: number, out: Rgb): void {
 }
 
 const AI_COLORS = ['#ffd166', '#ef476f', '#06d6a0', '#c77dff', '#ff9f1c', '#4cc9f0', '#f72585', '#80ed99'];
+const AI_COLOR_NAMES = ['gold', 'pink', 'green', 'purple', 'orange', 'sky', 'magenta', 'mint'];
+
+/** Accent color for a surfer (player = red, AI = their board color). */
+export function surferColor(i: number): string {
+  return i === 0 ? '#ff5964' : AI_COLORS[(i - 1) % AI_COLORS.length];
+}
+
+/** Short human-readable label: "YOU" for the player, "AI 2 (pink)" for AI. */
+export function surferLabel(i: number): string {
+  if (i === 0) return 'YOU';
+  return `AI ${i} (${AI_COLOR_NAMES[(i - 1) % AI_COLOR_NAMES.length]})`;
+}
 
 export class SurfRenderer {
   private readonly canvas: HTMLCanvasElement;
@@ -76,6 +94,10 @@ export class SurfRenderer {
   private readonly streakAcc = new Float32Array(9);
   private readonly knockSeen = new Float32Array(9);
   private streakSide = 1;
+  /** Surfer the spectator camera is watching (-1 = none picked yet). */
+  private spectatorTarget = -1;
+  /** Whether the spectator target was taking off / riding last frame. */
+  private spectatorActive = false;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -107,11 +129,36 @@ export class SurfRenderer {
 
   setCameraMode(mode: CameraMode): void {
     this.camera.mode = mode;
+    if (mode === 'full') setCameraZoom(this.camera, 1);
+    if (mode === 'spectator') {
+      this.spectatorTarget = -1;
+      this.spectatorActive = false;
+    }
   }
 
   toggleCameraMode(): CameraMode {
-    this.camera.mode = this.camera.mode === 'follow' ? 'full' : 'follow';
+    const order: CameraMode[] = ['follow', 'spectator', 'full'];
+    const next = order[(order.indexOf(this.camera.mode) + 1) % order.length];
+    this.setCameraMode(next);
     return this.camera.mode;
+  }
+
+  /** Current camera magnification (eased value). */
+  get zoom(): number {
+    return this.camera.zoom;
+  }
+
+  setZoom(zoom: number): void {
+    setCameraZoom(this.camera, zoom);
+  }
+
+  zoomBy(factor: number): void {
+    zoomCameraBy(this.camera, factor);
+  }
+
+  /** Surfer index the spectator camera is watching (-1 when not in spectator mode). */
+  get spectatorTargetIndex(): number {
+    return this.camera.mode === 'spectator' ? this.spectatorTarget : -1;
   }
 
   snapToPlayer(world: WorldState): void {
@@ -190,18 +237,23 @@ export class SurfRenderer {
     const ch = this.canvas.height;
     const aspect = cw / ch;
     if (this.camera.mode === 'follow') {
-      let lx = world.surferVX[0] * 1.1;
-      let ly = world.surferVY[0] * 1.1;
-      const lookLen = Math.hypot(lx, ly);
-      if (lookLen > 30) {
-        const scale = 30 / lookLen;
-        lx *= scale;
-        ly *= scale;
+      this.trackSurfer(world, 0, dtSeconds, aspect);
+    } else if (this.camera.mode === 'spectator') {
+      const target = pickSpectatorTarget(world, this.spectatorTarget);
+      const tState = world.surferState[target] as SurferState;
+      const active = tState === SurferState.RIDE || tState === SurferState.TAKEOFF;
+      // Reframe only on transitions (new target, ride start/end) so a manual
+      // zoom by the viewer is not fought between transitions.
+      if (target !== this.spectatorTarget || active !== this.spectatorActive) {
+        setCameraZoom(this.camera, active ? SPECTATOR_RIDE_ZOOM : SPECTATOR_IDLE_ZOOM);
       }
-      updateCamera(this.camera, world.surferX[0], world.surferY[0], lx, ly, dtSeconds, aspect);
+      this.spectatorTarget = target;
+      this.spectatorActive = active;
+      this.trackSurfer(world, target, dtSeconds, aspect);
     } else {
       this.camera.cx = WORLD_W_M / 2;
       this.camera.cy = WORLD_H_M / 2;
+      updateZoom(this.camera, dtSeconds);
     }
     const rect = viewRect(this.camera, aspect);
     // Bilinear interpolation between cell colors: the field is continuous,
@@ -323,6 +375,19 @@ export class SurfRenderer {
       this.ctx.fill();
     }
     this.ctx.restore();
+  }
+
+  /** Ease the camera toward surfer `i` with a velocity lookahead (capped). */
+  private trackSurfer(world: WorldState, i: number, dtSeconds: number, aspect: number): void {
+    let lx = world.surferVX[i] * 1.1;
+    let ly = world.surferVY[i] * 1.1;
+    const lookLen = Math.hypot(lx, ly);
+    if (lookLen > 30) {
+      const scale = 30 / lookLen;
+      lx *= scale;
+      ly *= scale;
+    }
+    updateCamera(this.camera, world.surferX[i], world.surferY[i], lx, ly, dtSeconds, aspect);
   }
 
   private drawSurfer(world: WorldState, i: number, x: number, y: number, k: number): void {

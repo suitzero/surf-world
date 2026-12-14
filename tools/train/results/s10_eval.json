@@ -1,0 +1,191 @@
+{
+  "one_step": {
+    "per_kind": {
+      "beach": {
+        "model_mse": 0.038907019812582974,
+        "persistence_mse": 0.03567606942209488,
+        "improvement_pct": -9.056351898696292
+      },
+      "sandbar": {
+        "model_mse": 0.03567026680231059,
+        "persistence_mse": 0.03325371637184175,
+        "improvement_pct": -7.267008605736192
+      },
+      "point": {
+        "model_mse": 0.03484729853409911,
+        "persistence_mse": 0.03266665491777071,
+        "improvement_pct": -6.675442042711657
+      },
+      "reef": {
+        "model_mse": 0.04011244915816153,
+        "persistence_mse": 0.036324746622581006,
+        "improvement_pct": -10.427333671271708
+      }
+    },
+    "overall": {
+      "model_mse": 0.03738425857678855,
+      "persistence_mse": 0.03448029683357209,
+      "improvement_pct": -8.422090323738145
+    }
+  },
+  "rollout": {
+    "steps": [
+      2,
+      4,
+      8,
+      20
+    ],
+    "horizons_s": [
+      1.0,
+      2.0,
+      4.0,
+      10.0
+    ],
+    "start_frames": [
+      20,
+      40,
+      60,
+      80
+    ],
+    "model_mse": [
+      0.07911785387682614,
+      0.1568217566168412,
+      0.24082764136221602,
+      0.3129503124784825
+    ],
+    "persistence_mse": [
+      0.11782236452763964,
+      0.4147599435444263,
+      0.9777452845077592,
+      0.2521432341474435
+    ],
+    "per_kind": {
+      "beach": {
+        "model_mse": [
+          0.08326127847768618,
+          0.16283730156461326,
+          0.2479249460288832,
+          0.31123911797425063
+        ],
+        "persistence_mse": [
+          0.12408451592476158,
+          0.43557389659546186,
+          1.0235516791675954,
+          0.2616334087686225
+        ]
+      },
+      "sandbar": {
+        "model_mse": [
+          0.07200968641866129,
+          0.1474875061772016,
+          0.22693325634085254,
+          0.283687957009768
+        ],
+        "persistence_mse": [
+          0.11115377248115334,
+          0.3900058655460541,
+          0.9142819018307657,
+          0.2420754673818974
+        ]
+      },
+      "point": {
+        "model_mse": [
+          0.08072005438072957,
+          0.1580487689683132,
+          0.23731222830194432,
+          0.3322674547221893
+        ],
+        "persistence_mse": [
+          0.11603739767515434,
+          0.4086854011489214,
+          0.9698000938076359,
+          0.24136112955615371
+        ]
+      },
+      "reef": {
+        "model_mse": [
+          0.08048039623022749,
+          0.15891344975723665,
+          0.25114013477718394,
+          0.32460672020772174
+        ],
+        "persistence_mse": [
+          0.12001377202948933,
+          0.42477461088726787,
+          1.0033474632250399,
+          0.26350293088310034
+        ]
+      }
+    }
+  },
+  "onset": {
+    "rollout_steps": 60,
+    "breaking_ratio": 0.78,
+    "per_kind": {
+      "beach": {
+        "median_abs_delta_row": 5.0,
+        "both_crossing": 224,
+        "missed": 0,
+        "false_onset": 32,
+        "neither": 0,
+        "total_columns": 256
+      },
+      "sandbar": {
+        "median_abs_delta_row": 2.0,
+        "both_crossing": 226,
+        "missed": 0,
+        "false_onset": 30,
+        "neither": 0,
+        "total_columns": 256
+      },
+      "point": {
+        "median_abs_delta_row": 7.0,
+        "both_crossing": 229,
+        "missed": 0,
+        "false_onset": 27,
+        "neither": 0,
+        "total_columns": 256
+      },
+      "reef": {
+        "median_abs_delta_row": 6.0,
+        "both_crossing": 169,
+        "missed": 2,
+        "false_onset": 66,
+        "neither": 19,
+        "total_columns": 256
+      }
+    }
+  },
+  "inference_cost": {
+    "episode": "ep00-beach-seed200000.bin",
+    "steps": 120,
+    "repeats": 3,
+    "runs_s": [
+      1.4542598050002198,
+      1.512604704000296,
+      1.4997737280000365
+    ],
+    "median_s": 1.4997737280000365,
+    "ms_per_step": 12.498114400000304
+  },
+  "meta": {
+    "torch_version": "2.15.0+cpu",
+    "numpy_version": "2.5.5",
+    "python_version": "3.12.3",
+    "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+    "threads": 2,
+    "eta_scale": 0.3486465237049262,
+    "depth_scale": 14.176795959472656,
+    "checkpoint": "tools/train/results/unet.pt",
+    "episodes": [
+      "ep00-beach-seed200000.bin",
+      "ep01-beach-seed200001.bin",
+      "ep02-sandbar-seed200010.bin",
+      "ep03-sandbar-seed200011.bin",
+      "ep04-point-seed200020.bin",
+      "ep05-point-seed200021.bin",
+      "ep06-reef-seed200030.bin",
+      "ep07-reef-seed200031.bin"
+    ]
+  }
+}

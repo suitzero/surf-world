@@ -91,4 +91,62 @@ describe('SurfRenderer headless smoke', () => {
       renderer.render(world, 1 / 60);
     }
   });
+
+  it('spectator mode follows the riding AI, zooms in on the ride, and the mode toggle cycles through it', () => {
+    vi.stubGlobal('document', {
+      createElement: () => new FakeCanvas(),
+    });
+
+    const world = createWorld({ aiCount: 2 }, 7);
+    world.surferState[1] = SurferState.RIDE;
+    world.rideDirX[1] = 0.89;
+    world.rideDirY[1] = 0.45;
+    world.surferVX[1] = 5;
+    world.surferVY[1] = 2.2;
+    world.surferRideTime[1] = 3;
+
+    const renderer = new SurfRenderer(
+      new FakeCanvas() as unknown as HTMLCanvasElement,
+      world.config.gridW,
+      world.config.gridH,
+      'follow'
+    );
+
+    expect(renderer.toggleCameraMode()).toBe('spectator');
+    for (let f = 0; f < 180; f++) {
+      renderer.render(world, 1 / 60);
+    }
+    expect(renderer.spectatorTargetIndex).toBe(1);
+    // Spectator director pushes in toward SPECTATOR_RIDE_ZOOM (1.9).
+    expect(renderer.zoom).toBeGreaterThan(1.5);
+
+    expect(renderer.toggleCameraMode()).toBe('full');
+    expect(renderer.toggleCameraMode()).toBe('follow');
+  });
+
+  it('zoomBy eases toward the clamped target zoom', () => {
+    vi.stubGlobal('document', {
+      createElement: () => new FakeCanvas(),
+    });
+
+    const world = createWorld({ aiCount: 0 }, 7);
+    const renderer = new SurfRenderer(
+      new FakeCanvas() as unknown as HTMLCanvasElement,
+      world.config.gridW,
+      world.config.gridH,
+      'follow'
+    );
+
+    renderer.zoomBy(2);
+    renderer.render(world, 0); // dt = 0 snaps the easing
+    expect(renderer.zoom).toBeCloseTo(2, 6);
+
+    renderer.zoomBy(100); // clamped at ZOOM_MAX
+    renderer.render(world, 0);
+    expect(renderer.zoom).toBeCloseTo(3.2, 6);
+
+    renderer.setZoom(1);
+    renderer.render(world, 0);
+    expect(renderer.zoom).toBeCloseTo(1, 6);
+  });
 });
