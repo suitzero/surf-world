@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#072a40" />
+    <title>SURFWORLD — WAVE LAB</title>
+    <style>
+      body { margin: 0; background: #04182b; color: #dff3ff; font-family: ui-monospace, Menlo, monospace; }
+      #app { max-width: 1180px; margin: 0 auto; padding: 10px 14px 30px; }
+      header { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; justify-content: space-between; }
+      .brand { font-size: 20px; font-weight: 700; letter-spacing: 1px; }
+      #config-string { color: #8fd8ff; font-size: 13px; }
+      #seed-label { color: #ffd166; font-size: 13px; }
+      .views { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+      .view { background: #06263d; border: 1px solid #0e4258; padding: 6px; }
+      .view h3 { margin: 2px 0 6px; font-size: 12px; color: #8fd8ff; letter-spacing: 1px; font-weight: 600; }
+      .view canvas { width: 100%; height: auto; display: block; background: #06263d; }
+      .panel { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; background: #06263d; border: 1px solid #0e4258; padding: 10px 12px; }
+      .ctl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+      .ctl strong { color: #ffd166; }
+      button { background: #0e4258; color: #dff3ff; border: 1px solid #2a7ea6; padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+      button.active { background: #2a7ea6; }
+      select, input[type="range"] { accent-color: #2a7ea6; }
+      .readouts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+      .readout { background: #06263d; border: 1px solid #0e4258; padding: 8px 12px; font-size: 12.5px; line-height: 1.65; }
+      .readout h3 { margin: 0 0 4px; font-size: 12px; color: #8fd8ff; letter-spacing: 1px; }
+      .readout b { color: #ffd166; font-weight: 600; }
+      .hint { color: #7fb6cf; font-size: 12px; line-height: 1.6; }
+    </style>
+    <script type="module" crossorigin src="./assets/wavelab-D5j5mnZB.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/ocean--IZFJjeH.js">
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <span class="brand">🌊 SURFWORLD — WAVE LAB</span>
+        <span id="config-string">–</span>
+        <span id="seed-label">seed 7</span>
+      </header>
+
+      <div class="views">
+        <div class="view">
+          <h3>SIDE — cross-section (η profile · seabed · lip particles · barrel void)</h3>
+          <canvas id="cv-side" width="768" height="300"></canvas>
+        </div>
+        <div class="view">
+          <h3>TOP — variant A · Physics (baseline) 128×96 @ 2 m</h3>
+          <canvas id="cv-top-a" width="512" height="384"></canvas>
+        </div>
+        <div class="view">
+          <h3>FRONT — cross-section ⊥ mean swell (row with most breaking)</h3>
+          <canvas id="cv-front" width="768" height="300"></canvas>
+        </div>
+        <div class="view">
+          <h3>TOP — variant B · Physics (coarse grid) 64×48 @ 4 m</h3>
+          <canvas id="cv-top-b" width="512" height="384"></canvas>
+        </div>
+      </div>
+
+      <section class="panel" aria-label="Wave Lab parameters">
+        <div class="ctl">
+          <label for="sel-preset">Bathymetry</label>
+          <select id="sel-preset">
+            <option value="flat">Flat</option>
+            <option value="beach">Gradual beach</option>
+            <option value="sandbar">Sandbar</option>
+            <option value="reef" selected>Reef</option>
+            <option value="point">Point reef</option>
+          </select>
+        </div>
+        <div class="ctl">
+          <label for="rng-height">Swell height <strong id="val-height">2.0 m</strong></label>
+          <input id="rng-height" type="range" min="0.5" max="3.5" step="0.1" value="2.0" />
+        </div>
+        <div class="ctl">
+          <label for="rng-period">Period <strong id="val-period">12 s</strong></label>
+          <input id="rng-period" type="range" min="5" max="16" step="0.5" value="12" />
+        </div>
+        <div class="ctl">
+          <label for="rng-depth">Depth <strong id="val-depth">4 m</strong></label>
+          <input id="rng-depth" type="range" min="2" max="10" step="0.5" value="4" />
+        </div>
+        <div class="ctl">
+          <label for="rng-direction">Direction <strong id="val-direction">25°</strong></label>
+          <input id="rng-direction" type="range" min="-40" max="40" step="1" value="25" />
+        </div>
+        <div class="ctl">
+          <label for="rng-swells">Swells <strong id="val-swells">2</strong></label>
+          <input id="rng-swells" type="range" min="1" max="4" step="1" value="2" />
+        </div>
+        <div class="ctl">
+          <label>Side/Front focus</label>
+          <div>
+            <button id="btn-focus-a" type="button" class="active">VARIANT A</button>
+            <button id="btn-focus-b" type="button">VARIANT B</button>
+          </div>
+        </div>
+        <div class="ctl">
+          <label>Run</label>
+          <div>
+            <button id="btn-play" type="button">⏸ PAUSE</button>
+            <button id="btn-step" type="button">⏭ STEP</button>
+            <button id="btn-reseed" type="button">↻ NEW SEED</button>
+          </div>
+        </div>
+      </section>
+
+      <div class="readouts">
+        <div class="readout">
+          <h3>VARIANT A — PHYSICS (BASELINE)</h3>
+          <div id="readout-a">–</div>
+        </div>
+        <div class="readout">
+          <h3>VARIANT B — PHYSICS (COARSE) · η ERROR VS A</h3>
+          <div id="readout-b">–</div>
+        </div>
+      </div>
+
+      <p class="hint">
+        One 2.5D state, three views at the same t. Side/Front follow the focused variant;
+        Top shows both variants live. Variant C (learned surrogate) will slot into the same
+        bench interface later. Sim runs at 0.5× real time (one 1/30 s step per frame).
+        The barrel is never drawn: it is the air gap left under the ballistic lip arcs.
+      </p>
+    </div>
+  </body>
+</html>
