@@ -64,6 +64,12 @@ export interface WaveLabParams {
   depthM: number;
   swells: SwellSpec[];
   seed: number;
+  /**
+   * v1.1 escape hatch: force the pure linear (sinusoidal) field,
+   * disabling the Stokes-style nonlinear shaping. Used by the shape
+   * A/B measurements and tests; the lab itself always runs shaped.
+   */
+  linearOnly?: boolean;
 }
 
 /** Breaker classification (Battjes / Iribarren bands). */

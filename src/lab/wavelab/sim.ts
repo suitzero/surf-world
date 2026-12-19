@@ -11,7 +11,8 @@
  *   x(t+dt) = x(t) + u(x(t),t) * dt.
  *
  * Breaking: a cell breaks when it sits near a crest (eta > 0.65 * A_env
- * after dissipation scaling) AND (local height/depth ratio H_loc/d >=
+ * after dissipation scaling — eta here is the v1.1 SHAPED surface, so
+ * the steepened face and boosted crest are what the gate sees) AND (local height/depth ratio H_loc/d >=
  * gamma = 0.78 — the McCowan depth limit H_b <= gamma*h, computed from
  * the UNCAPPED envelope — OR the crest orbital speed reaches the phase
  * speed, u_crest/c >= 1). Breaking cells dissipate: their amplitude
@@ -172,20 +173,52 @@ export class WaveLabSim {
     // face; the surf zone behind it is dissipated. Breaking DETECTION
     // uses the uncapped envelope (see updateBreaking).
     for (const comp of components) {
-      const { omega, phase0, tau, amp, k, dirX, dirZ } = comp;
+      const { omega, phase0, tau, amp, k, dirX, dirZ, harm2, leanMu } = comp;
       for (let i = 0; i < nx * nz; i++) {
-        const A = amp[i] * this.diss[i];
+        const d1 = this.diss[i];
+        const A = amp[i] * d1;
         if (A <= 0) continue;
         const ph = omega * (t - tau[i]) + phase0;
-        const cos = Math.cos(ph);
-        this.eta[i] += A * cos;
-        this.etaDot[i] -= A * omega * Math.sin(ph);
-        // Surface orbital velocity: A * omega * coth(k d), along dir,
-        // in phase with eta. coth clamped for shallow water.
+        const cos1 = Math.cos(ph);
+        // Surface orbital velocity factor: omega * coth(k d), coth
+        // clamped for shallow water (applied below, in phase with eta).
         const kd = k[i] * Math.max(depth[i], 0.05);
         let coth = 1 / Math.tanh(Math.min(kd, 20));
         if (coth > 4) coth = 4;
-        const uo = A * omega * coth * cos;
+        // v1.1 nonlinear shape: B ~ A^2, so it scales with diss^2 and
+        // flattens as the wave dissipates. eta, etaDot, the orbital
+        // velocity, and therefore the slope / curvature / breaking /
+        // lip ejection all read this SAME shaped surface; nothing
+        // downstream sees the old sine. When B = mu = 0 (linearOnly)
+        // the arithmetic below is exactly the v1 linear field.
+        const B = harm2[i] * d1 * d1;
+        const mu = leanMu[i];
+        if (B <= 0 && mu <= 0) {
+          this.eta[i] += A * cos1;
+          this.etaDot[i] -= A * omega * Math.sin(ph);
+          const uo = A * omega * coth * cos1;
+          this.u[i] += dirX[i] * uo;
+          this.v[i] += dirZ[i] * uo;
+          continue;
+        }
+        const sin1 = Math.sin(ph);
+        // Forward-lean phase warp: theta_w = theta - mu (1 - cos
+        // theta). d(theta_w)/d(theta) = 1 - mu sin(theta): > 1 on the
+        // front (shoreward, theta < 0) face -> compressed/steeper,
+        // < 1 on the back face -> stretched/gentler. Extrema of the
+        // profile sit at theta_w = 0 / pi, so crest = A + B and
+        // trough = -(A - B) exactly.
+        const phW = ph - mu * (1 - cos1);
+        const cosW = Math.cos(phW);
+        const sinW = Math.sin(phW);
+        const cos2W = 2 * cosW * cosW - 1;
+        const sin2W = 2 * sinW * cosW;
+        this.eta[i] += A * cosW + B * cos2W;
+        this.etaDot[i] += -(A * sinW + 2 * B * sin2W) * omega * (1 - mu * sin1);
+        const kd2 = 2 * k[i] * Math.max(depth[i], 0.05);
+        let coth2 = 1 / Math.tanh(Math.min(kd2, 20));
+        if (coth2 > 4) coth2 = 4;
+        const uo = A * omega * coth * cosW + B * 2 * omega * coth2 * cos2W;
         this.u[i] += dirX[i] * uo;
         this.v[i] += dirZ[i] * uo;
       }

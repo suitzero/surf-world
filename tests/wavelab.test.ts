@@ -15,10 +15,22 @@
  * (d) Determinism: same seed + params -> identical state hash after 300
  *     steps; different seed -> different hash.
  * Plus: variant B (coarse grid) eta error vs A, and step-cost bounds.
+ *
+ * (e) v1.1 nonlinear shape (the "broken sine wave" fix): the shaped
+ *     field must show Stokes-style asymmetry the linear field does not:
+ *     - S2 flat shallow station series (D=2.2, H=1.0, T=10, unbroken):
+ *       crest/trough ratio = (max-mean)/(mean-min) is 1.00 for the
+ *       linear field (params.linearOnly) and >= 1.5 shaped; series
+ *       skewness ~0 linear, clearly positive shaped.
+ *     - S2 face asymmetry: max |dEta/dz| within L/2 shoreward of the
+ *       section crest vs L/2 seaward: ~1.0 linear, >= 1.4 shaped.
+ *     - S1 reef pooled eta skewness (wet cells, 2 full periods):
+ *       negative for linear (dissipation clips crests), clearly
+ *       positive shaped.
  */
 import { describe, expect, it } from 'vitest';
 import { ParticleKind, WaveLabSim } from '../src/lab/wavelab/sim.ts';
-import { GRID_A, GRID_B, WL_LX_M } from '../src/lab/wavelab/types.ts';
+import { GRID_A, GRID_B, WL_LX_M, WL_LZ_M } from '../src/lab/wavelab/types.ts';
 import type { WaveLabParams } from '../src/lab/wavelab/types.ts';
 import { etaError } from '../src/lab/wavelab/variants.ts';
 
@@ -282,4 +294,129 @@ describe('Wave Lab v1', () => {
     expect(msA).toBeLessThan(16); // one A step must fit a 60 fps frame budget
     expect(msB).toBeLessThan(msA);
   }, 180_000);
+
+  it('(e) v1.1 shape: crests sharpen, troughs flatten, front face steepens', () => {
+    interface ShapeStats {
+      crestRatio: number;
+      seriesSkew: number;
+      faceRatio: number;
+    }
+    // S2: flat D=2.2, H=1.0, T=10 — shallow, unbroken (min diss = 1).
+    const s2 = (linearOnly: boolean): ShapeStats => {
+      const sim = new WaveLabSim(
+        params({
+          preset: 'flat',
+          depthM: 2.2,
+          linearOnly: linearOnly || undefined,
+          swells: [{ heightM: 1.0, periodS: 10, directionDeg: 0, phaseDeg: 0, spreadDeg: 0 }],
+        })
+      );
+      const { nx, nz, cellM } = sim.grid;
+      const ixMid = Math.floor(nx / 2);
+      const idx =
+        Math.floor(WL_LZ_M / 2 / cellM) * nx + Math.floor(WL_LX_M / 2 / cellM);
+      const series: number[] = [];
+      let frontSum = 0;
+      let backSum = 0;
+      let faceN = 0;
+      for (let s = 0; s < 900; s++) {
+        sim.step();
+        if (s < 300) continue;
+        series.push(sim.eta[idx]);
+        if (s % 10 !== 0) continue;
+        let crestIz = -1;
+        let crestEta = -Infinity;
+        for (let iz = 0; iz < nz; iz++) {
+          const i = iz * nx + ixMid;
+          if (sim.eta[i] > crestEta) {
+            crestEta = sim.eta[i];
+            crestIz = iz;
+          }
+        }
+        const halfWin = Math.max(
+          2,
+          Math.round(Math.PI / sim.field.components[0].k[crestIz * nx + ixMid] / cellM)
+        );
+        let front = 0;
+        let back = 0;
+        for (let iz = crestIz + 1; iz <= Math.min(nz - 1, crestIz + halfWin); iz++) {
+          front = Math.max(front, Math.abs(sim.gradZ[iz * nx + ixMid]));
+        }
+        for (let iz = Math.max(0, crestIz - halfWin); iz < crestIz; iz++) {
+          back = Math.max(back, Math.abs(sim.gradZ[iz * nx + ixMid]));
+        }
+        if (front > 0 && back > 0) {
+          frontSum += front;
+          backSum += back;
+          faceN++;
+        }
+      }
+      let mean = 0;
+      for (const e of series) mean += e;
+      mean /= series.length;
+      let max = -Infinity;
+      let min = Infinity;
+      let s2v = 0;
+      let s3v = 0;
+      for (const e of series) {
+        if (e > max) max = e;
+        if (e < min) min = e;
+        s2v += (e - mean) ** 2;
+        s3v += (e - mean) ** 3;
+      }
+      const sd = Math.sqrt(s2v / series.length);
+      return {
+        crestRatio: (max - mean) / (mean - min),
+        seriesSkew: s3v / series.length / (sd * sd * sd),
+        faceRatio: frontSum / backSum,
+      };
+    };
+    const lin = s2(true);
+    const shp = s2(false);
+    console.log(
+      `[wavelab] (e) S2 shape: linear crestRatio=${lin.crestRatio.toFixed(2)} skew=${lin.seriesSkew.toFixed(3)} face=${lin.faceRatio.toFixed(2)} | ` +
+        `shaped crestRatio=${shp.crestRatio.toFixed(2)} skew=${shp.seriesSkew.toFixed(3)} face=${shp.faceRatio.toFixed(2)}`
+    );
+    expect(lin.crestRatio).toBeGreaterThan(0.95);
+    expect(lin.crestRatio).toBeLessThan(1.05);
+    expect(Math.abs(lin.seriesSkew)).toBeLessThan(0.05);
+    expect(lin.faceRatio).toBeGreaterThan(0.9);
+    expect(lin.faceRatio).toBeLessThan(1.1);
+    expect(shp.crestRatio).toBeGreaterThanOrEqual(1.5);
+    expect(shp.seriesSkew).toBeGreaterThan(0.3);
+    expect(shp.faceRatio).toBeGreaterThanOrEqual(1.4);
+
+    // S1: pooled eta skewness over wet cells, reef D4 H2 T12.
+    const pooledSkew = (linearOnly: boolean): number => {
+      const sim = new WaveLabSim(params({ linearOnly: linearOnly || undefined }));
+      const { nx, nz } = sim.grid;
+      let n = 0;
+      let sum = 0;
+      let sum2 = 0;
+      let sum3 = 0;
+      for (let s = 0; s < 1080; s++) {
+        sim.step();
+        if (s < 360) continue;
+        for (let i = 0; i < nx * nz; i++) {
+          if (sim.field.depth[i] <= 0.3) continue;
+          const e = sim.eta[i];
+          n++;
+          sum += e;
+          sum2 += e * e;
+          sum3 += e * e * e;
+        }
+      }
+      const mean = sum / n;
+      const m2 = sum2 / n - mean * mean;
+      const m3 = sum3 / n - 3 * mean * (sum2 / n) + 2 * mean ** 3;
+      return m3 / Math.pow(m2, 1.5);
+    };
+    const linSkew = pooledSkew(true);
+    const shpSkew = pooledSkew(false);
+    console.log(
+      `[wavelab] (e) S1 pooled eta skewness: linear=${linSkew.toFixed(3)} shaped=${shpSkew.toFixed(3)}`
+    );
+    expect(linSkew).toBeLessThan(0.05);
+    expect(shpSkew).toBeGreaterThan(0.25);
+  }, 300_000);
 });

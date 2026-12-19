@@ -18,6 +18,21 @@
  * Directional spread: a swell with spread s expands to three components
  * at dir - s/2, dir, dir + s/2 with weights 0.3 / 1 / 0.3 (documented
  * approximation; weights are not renormalized).
+ *
+ * Nonlinear shape (v1.1): each component also carries a phase-locked
+ * second harmonic plus a phase warp, so the surface is no longer a
+ * pure sine:
+ *   theta_w = theta - mu (1 - cos theta)     (forward-lean warp)
+ *   eta_c   = A cos(theta_w) + B cos(2 theta_w)
+ * B is the Stokes-style amplitude (k A^2 / 2) boosted by an Ursell-like
+ * shoaling factor, capped at NL_HARM_CAP * A for stability: crests
+ * sharpen and troughs flatten by exactly (A+B)/(A-B). The warp
+ * compresses the front (shoreward) face by up to (1+mu)/(1-mu) and
+ * stretches the back face, without moving the crest/trough extrema.
+ * mu and the B boost share the same Ursell weight w (0 deep -> 1
+ * shallow). B and mu are static per cell (functions of the
+ * un-dissipated amp and depth); the step loop scales B by diss^2,
+ * matching B ~ A^2 as the wave breaks.
  */
 import { dispersionK, GRAVITY, groupSpeed } from '../../sim/ocean.ts';
 import { buildDepth, buildSlopeBeta } from './bathymetry.ts';
@@ -37,7 +52,20 @@ export interface ComponentField {
   c: Float32Array;
   dirX: Float32Array;
   dirZ: Float32Array;
+  /** v1.1: second-harmonic amplitude B at full (un-dissipated) amp. */
+  harm2: Float32Array;
+  /** v1.1: forward-lean phase-warp strength mu in [0, NL_MU_MAX). */
+  leanMu: Float32Array;
 }
+
+/** Ursell number at which the shoaling nonlinearity weight reaches 1/2. */
+const NL_URSELL_REF = 20;
+/** Extra harmonic boost at full nonlinearity weight (on top of Stokes). */
+const NL_BOOST = 5;
+/** Stability cap on the harmonic amplitude, as a fraction of A. */
+const NL_HARM_CAP = 0.45;
+/** Max forward-lean warp mu at full nonlinearity weight. */
+const NL_MU_MAX = 0.35;
 
 export interface WaveField {
   depth: Float32Array;
@@ -146,7 +174,8 @@ function buildComponent(
   sub: SubComponent,
   depth: Float32Array,
   maxDepth: number,
-  grid: GridSpec
+  grid: GridSpec,
+  nonlinear: boolean
 ): ComponentField {
   const { nx, nz, cellM } = grid;
   const n = nx * nz;
@@ -157,6 +186,8 @@ function buildComponent(
   const k = new Float32Array(n);
   const c = new Float32Array(n);
   const amp = new Float32Array(n);
+  const harm2 = new Float32Array(n);
+  const leanMu = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const d = Math.max(depth[i], 0.05);
     const ki = dispersionK(omega, d);
@@ -166,6 +197,22 @@ function buildComponent(
     let ks = Math.sqrt(cgDeep / Math.max(cg, 0.05));
     ks = ks < 0.7 ? 0.7 : ks > 2.6 ? 2.6 : ks;
     amp[i] = depth[i] > 0.25 ? (sub.heightM / 2) * ks : 0;
+    if (nonlinear && amp[i] > 0) {
+      // Ursell-like shoaling weight: Ur = H L^2 / h^3 with the LOCAL
+      // (shoaled) height and wavelength. w -> 0 in deep water (pure
+      // Stokes, no lean), w -> 1 in shallow water (strong peaking +
+      // forward lean).
+      const A = amp[i];
+      const L = (2 * Math.PI) / ki;
+      const h = Math.max(depth[i], 0.3);
+      const ur = (2 * A * L * L) / (h * h * h);
+      const w = ur / (ur + NL_URSELL_REF);
+      let b2 = 0.5 * ki * A * A * (1 + NL_BOOST * w);
+      const cap = NL_HARM_CAP * A;
+      if (b2 > cap) b2 = cap;
+      harm2[i] = b2;
+      leanMu[i] = NL_MU_MAX * w;
+    }
   }
   const theta = (sub.directionDeg * Math.PI) / 180;
   const cBoundary = omega / dispersionK(omega, Math.max(maxDepth, 0.05));
@@ -186,7 +233,7 @@ function buildComponent(
       dirZ[i] = gz / m;
     }
   }
-  return { omega, phase0: sub.phase0, L0, tau, amp, k, c, dirX, dirZ };
+  return { omega, phase0: sub.phase0, L0, tau, amp, k, c, dirX, dirZ, harm2, leanMu };
 }
 
 export function buildWaveField(params: WaveLabParams, grid: GridSpec = GRID_A): WaveField {
@@ -197,7 +244,7 @@ export function buildWaveField(params: WaveLabParams, grid: GridSpec = GRID_A): 
   const components: ComponentField[] = [];
   for (const spec of params.swells) {
     for (const sub of expandSwell(spec)) {
-      components.push(buildComponent(sub, depth, maxDepth, grid));
+      components.push(buildComponent(sub, depth, maxDepth, grid, !params.linearOnly));
     }
   }
   const n = grid.nx * grid.nz;
