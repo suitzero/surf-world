@@ -25,7 +25,7 @@
       .readout b { color: #ffd166; font-weight: 600; }
       .hint { color: #7fb6cf; font-size: 12px; line-height: 1.6; }
     </style>
-    <script type="module" crossorigin src="./assets/tank-L4w7lsU9.js"></script>
+    <script type="module" crossorigin src="./assets/tank-DKtG6-X_.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/prng-MTJuWSAa.js">
   </head>
   <body>
@@ -37,16 +37,26 @@
       </header>
 
       <div class="view">
-        <h3>SIDE — particle wave flume (water = particles, no heightfield · vertical ×2)</h3>
-        <canvas id="cv-tank" width="1140" height="300"></canvas>
+        <h3>SIDE — x–y projection of the one particle state (center slab bright · vertical ×2)</h3>
+        <canvas id="cv-side" width="1140" height="300"></canvas>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <div class="view" style="flex:1 1 420px">
+          <h3>FRONT — z–y projection looking shoreward (peel + foam line)</h3>
+          <canvas id="cv-front" width="560" height="240"></canvas>
+        </div>
+        <div class="view" style="flex:1 1 420px">
+          <h3>TOP — x–z map (surface height · white = whitewater · sand = dry bed)</h3>
+          <canvas id="cv-top" width="560" height="240"></canvas>
+        </div>
       </div>
 
       <section class="panel" aria-label="Particle Tank parameters">
         <div class="ctl">
           <label for="sel-preset">Bathymetry</label>
           <select id="sel-preset">
-            <option value="beach" selected>Beach slope</option>
-            <option value="sandbar">Sandbar</option>
+            <option value="beach">Beach slope</option>
+            <option value="sandbar" selected>Sandbar</option>
             <option value="reef">Reef step</option>
           </select>
         </div>
@@ -63,13 +73,20 @@
           <input id="rng-depth" type="range" min="2" max="4.5" step="0.25" value="3.5" />
         </div>
         <div class="ctl">
-          <label for="sel-spacing">Particle spacing <strong id="val-spacing">0.11 m</strong></label>
+          <label for="sel-spacing">Particle spacing <strong id="val-spacing">0.30 m</strong></label>
           <select id="sel-spacing">
-            <option value="0.08">0.08 m (more particles)</option>
-            <option value="0.11" selected>0.11 m</option>
-            <option value="0.13">0.13 m</option>
-            <option value="0.16">0.16 m (fewer, faster)</option>
+            <option value="0.22">0.22 m (more particles)</option>
+            <option value="0.3" selected>0.30 m</option>
+            <option value="0.38">0.38 m (fewer, faster)</option>
           </select>
+        </div>
+        <div class="ctl">
+          <label for="rng-direction">Swell direction <strong id="val-direction">20°</strong></label>
+          <input id="rng-direction" type="range" min="-40" max="40" step="5" value="20" />
+        </div>
+        <div class="ctl">
+          <label for="rng-morpho">Bed evolution × <strong id="val-morpho">×150</strong></label>
+          <input id="rng-morpho" type="range" min="0" max="500" step="25" value="150" />
         </div>
         <div class="ctl">
           <label for="inp-seed">Seed</label>
@@ -94,10 +111,11 @@
 
       <div class="readout" id="readout">–</div>
       <p class="hint">
-        Position-based fluid particles in a 2D flume: the paddle makes waves, the bed is solid,
-        and shoaling / breaking / whitewater emerge from the particles — nothing is scripted.
-        Height and period apply live; bathymetry, depth, spacing and seed rebuild the tank.
-        Same seed + same settings = identical run.
+        One particle state (x, y, z) + one bed field b(x, z); Side / Front / Top are
+        projections of that same state. Interaction is slab-local (documented approximation);
+        foam is an aeration state, and the sand bed evolves by sediment flux (Exner) with a
+        stated time-acceleration factor. Height, period, direction and bed-evolution apply
+        live; bathymetry, depth, spacing and seed rebuild. Same seed + settings = identical run.
       </p>
     </div>
   </body>
