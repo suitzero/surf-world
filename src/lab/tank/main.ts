@@ -1,12 +1,13 @@
 /**
- * Particle Tank page wiring — experiment bench for the PBF wave flume.
- * Wave height/period apply live to the paddle; bathymetry/depth/spacing/
- * seed rebuild the tank. Readouts show measured step cost and the
- * no-particle-below-bed invariant live.
+ * Particle Tank page wiring — experiment bench over ONE unified particle
+ * state. Side/Front/Top are projections of that state (render.ts).
+ * Height/period/direction/morpho apply live; bathymetry/depth/spacing/
+ * seed rebuild. Readouts show step cost, foam coverage, bed crest and
+ * the no-particle-below-bed invariant live.
  */
 import { TankSim, TANK_DEFAULTS } from './sim.ts';
 import type { TankParams, TankPreset } from './sim.ts';
-import { drawTank, VIEW_BREAK, VIEW_FULL } from './render.ts';
+import { drawFront, drawSide, drawTop, VIEW_BREAK, VIEW_FULL } from './render.ts';
 import type { TankView } from './render.ts';
 
 function el<T extends HTMLElement>(id: string): T {
@@ -15,9 +16,10 @@ function el<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
-const canvas = el<HTMLCanvasElement>('cv-tank');
-const ctx = canvas.getContext('2d');
-if (!ctx) throw new Error('no 2d context');
+const ctxSide = el<HTMLCanvasElement>('cv-side').getContext('2d');
+const ctxFront = el<HTMLCanvasElement>('cv-front').getContext('2d');
+const ctxTop = el<HTMLCanvasElement>('cv-top').getContext('2d');
+if (!ctxSide || !ctxFront || !ctxTop) throw new Error('no 2d context');
 
 let params: TankParams = { ...TANK_DEFAULTS };
 let sim = new TankSim(params);
@@ -34,6 +36,8 @@ function refreshLabels(): void {
   el('val-period').textContent = `${params.periodS.toFixed(1)} s`;
   el('val-depth').textContent = `${params.depthM.toFixed(1)} m`;
   el('val-spacing').textContent = `${params.spacingM.toFixed(2)} m`;
+  el('val-direction').textContent = `${(params.directionDeg ?? 0).toFixed(0)}°`;
+  el('val-morpho').textContent = `×${(params.morphoFactor ?? 0).toFixed(0)}`;
 }
 
 function rebuild(): void {
@@ -47,8 +51,6 @@ function frame(now: number): void {
   const frameMs = Math.min(100, now - lastFrame);
   lastFrame = now;
   if (running) {
-    // Fixed-dt accumulator: sim time tracks wall time, capped so a slow
-    // device slows the tank down instead of spiraling.
     accumulator += frameMs / 1000;
     const dt = sim.params.dt;
     let steps = 0;
@@ -64,13 +66,20 @@ function frame(now: number): void {
       stepMsEma = stepMsEma === 0 ? per : stepMsEma * 0.9 + per * 0.1;
     }
   }
-  drawTank(ctx as CanvasRenderingContext2D, sim, view);
+  drawSide(ctxSide as CanvasRenderingContext2D, sim, view);
+  drawFront(ctxFront as CanvasRenderingContext2D, sim);
+  drawTop(ctxTop as CanvasRenderingContext2D, sim);
+  const center = Math.floor(sim.params.slices / 2);
+  const crest = sim.bed.crestIn(35, 62, center);
+  const foam = sim.foamCount();
+  const ext = sim.foamExtentM();
   el('readout').innerHTML =
     `t <b>${sim.timeS.toFixed(1)} s</b> · step <b>${stepMsEma.toFixed(1)} ms</b> · ` +
-    `particles <b>${sim.count.toLocaleString('en-US')}</b><br>` +
+    `particles <b>${sim.count.toLocaleString('en-US')}</b> · foam <b>${foam.toLocaleString('en-US')}</b> ` +
+    `(whitewater x ${ext.x0}–${ext.x1} m)<br>` +
     `min clearance above bed <b>${sim.lastMinClearanceM.toFixed(3)} m</b> (invariant: never below) · ` +
-    `density error <b>${(sim.lastMeanDensityError * 100).toFixed(1)}%</b> · ` +
-    `airborne spray <b>${sim.lastAirborneCount}</b>`;
+    `bed crest (center) <b>x ${crest.x.toFixed(1)} m, y ${crest.y.toFixed(2)} m</b> · ` +
+    `sediment drift <b>${((sim.bed.volume() / sim.initialBedVolume - 1) * 100).toFixed(3)}%</b>`;
 }
 
 // --- controls -------------------------------------------------------------
@@ -80,12 +89,22 @@ el<HTMLSelectElement>('sel-preset').addEventListener('change', (e) => {
 });
 el<HTMLInputElement>('rng-height').addEventListener('input', (e) => {
   params.heightM = Number((e.target as HTMLInputElement).value);
-  sim.setWave(params.heightM, params.periodS);
+  sim.setWave(params.heightM, params.periodS, params.directionDeg);
   refreshLabels();
 });
 el<HTMLInputElement>('rng-period').addEventListener('input', (e) => {
   params.periodS = Number((e.target as HTMLInputElement).value);
-  sim.setWave(params.heightM, params.periodS);
+  sim.setWave(params.heightM, params.periodS, params.directionDeg);
+  refreshLabels();
+});
+el<HTMLInputElement>('rng-direction').addEventListener('input', (e) => {
+  params.directionDeg = Number((e.target as HTMLInputElement).value);
+  sim.setWave(params.heightM, params.periodS, params.directionDeg);
+  refreshLabels();
+});
+el<HTMLInputElement>('rng-morpho').addEventListener('input', (e) => {
+  params.morphoFactor = Number((e.target as HTMLInputElement).value);
+  sim.setMorphoFactor(params.morphoFactor);
   refreshLabels();
 });
 el<HTMLInputElement>('rng-depth').addEventListener('input', (e) => {

@@ -1,13 +1,19 @@
 /**
- * Particle Tank bathymetry — solid bed profile b(x) for the 2D wave flume.
+ * Particle Tank bed field b(x,z) — ONE 2D bed for the single unified
+ * particle state (v2 refactor per Hagyoon: one simulation state, views
+ * are projections of it; no per-view or per-slice worlds).
  *
- * Coordinates: x = shoreward (m, 0 at the offshore wall), y = up (m,
- * 0 = still-water level). The bed is a height function y = b(x); offshore
- * b = -depthM, and the beach rises above y = 0 at the shoreward end.
+ * Coordinates: x = shoreward (m), z = alongshore (m), y = up (m,
+ * 0 = still-water level). The field is sampled on a grid: x every
+ * TABLE_DX_M, z at the K slab rows z_k. Each particle lives in a z-slab
+ * (interaction is slab-local, a documented approximation inside the one
+ * solver) and collides with its row of this field. Beach/sandbar beds
+ * are erodible: morphodynamics rewrites `ys` in place (Exner update in
+ * sim.ts); reef is rock and never moves.
  *
- * The bed is DEFINED by a sampled table (0.05 m spacing, linear interp).
- * The solver's boundary projection and the no-particle-below-bed invariant
- * test both read this same table, so "the bed" means exactly one thing.
+ * The solver's boundary projection and the no-particle-below-bed
+ * invariant test both read this same field, so "the bed" means exactly
+ * one thing — including while it moves.
  */
 
 export type TankPreset = 'beach' | 'sandbar' | 'reef';
@@ -28,83 +34,121 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-/** Analytic bed profile before tabulation. */
-function bedAnalytic(preset: TankPreset, depthM: number, x: number): number {
+/**
+ * Analytic initial bed b(x,z). Alongshore variation is what makes an
+ * oblique swell peel: the sandbar crest sits at different x / depth at
+ * different z, so breaking starts at one end and runs alongshore.
+ */
+function bedAnalytic(preset: TankPreset, depthM: number, x: number, z: number): number {
   const d = depthM;
   if (preset === 'beach') {
-    // Flat offshore, then a concave equilibrium-style profile
-    // (gentle at the toe, steeper near the shoreline) up to +2.2 m.
-    if (x < 32) return -d;
-    const t = (x - 32) / (TANK_LENGTH_M - 32);
+    const toe = 32 + 2.0 * Math.sin((2 * Math.PI * z) / 48);
+    if (x < toe) return -d;
+    const t = (x - toe) / (TANK_LENGTH_M - toe);
     return -d + (d + 2.2) * Math.pow(t, 1.45);
   }
   if (preset === 'sandbar') {
-    // Gentle base slope, a Gaussian bar whose crest sits at y = -1.15 m,
-    // a trough behind it, then the beach rise.
+    const barX = 47 + 5.0 * Math.sin((2 * Math.PI * z) / 48);
+    const crestY = -1.15 + 0.25 * Math.cos((2 * Math.PI * z) / 48);
     let base: number;
     if (x < 30) base = -d;
     else if (x < 64) base = lerp(-d, -d * 0.52, smoothstep(30, 64, x));
     else base = lerp(-d * 0.52, 2.2, Math.pow((x - 64) / (TANK_LENGTH_M - 64), 1.3));
-    const baseAtBar = lerp(-d, -d * 0.52, smoothstep(30, 64, 47));
-    const barH = -1.15 - baseAtBar;
-    const g = Math.exp(-Math.pow((x - 47) / 5.5, 2));
+    const baseAtBar = lerp(-d, -d * 0.52, smoothstep(30, 64, barX));
+    const barH = crestY - baseAtBar;
+    const g = Math.exp(-Math.pow((x - barX) / 5.5, 2));
     return base + barH * g;
   }
-  // reef: deep flat, a ramp up to a shallow reef flat (y = -1.25 m),
-  // a slightly deeper lagoon, then the beach rise.
+  // reef: deep flat, ramp to a shallow reef flat, lagoon, beach rise.
+  const reefY = -1.25 + 0.15 * Math.sin((2 * Math.PI * z) / 48);
   if (x < 44) return -d;
-  if (x < 49) return lerp(-d, -1.25, smoothstep(44, 49, x));
-  if (x < 62) return -1.25;
-  if (x < 69) return lerp(-1.25, -1.95, smoothstep(62, 69, x));
-  return lerp(-1.95, 2.2, Math.pow((x - 69) / (TANK_LENGTH_M - 69), 1.3));
+  if (x < 49) return lerp(-d, reefY, smoothstep(44, 49, x));
+  if (x < 62) return reefY;
+  if (x < 69) return lerp(reefY, reefY - 0.7, smoothstep(62, 69, x));
+  return lerp(reefY - 0.7, 2.2, Math.pow((x - 69) / (TANK_LENGTH_M - 69), 1.3));
 }
 
-export class BedTable {
+export class BedField {
   readonly preset: TankPreset;
   readonly depthM: number;
-  /** Sampled bed elevations (spacing TABLE_DX_M) — exposed for the
-   *  solver's inlined boundary projection. Treat as read-only. */
+  /** Number of z rows (slabs). */
+  readonly rows: number;
+  /** z coordinate of each row (m), centered on 0. */
+  readonly rowZ: Float32Array;
+  /** x samples per row. */
+  readonly n: number;
+  /** Bed elevations, row-major [row * n + i]. Morphodynamics rewrites
+   *  these in place (erodible presets), then recomputeSlopes(). */
   readonly ys: Float32Array;
   readonly slopes: Float32Array;
-  readonly n: number;
 
-  constructor(preset: TankPreset, depthM: number) {
+  constructor(preset: TankPreset, depthM: number, rows: number, rowSpacingM: number) {
     this.preset = preset;
     this.depthM = depthM;
+    this.rows = rows;
+    this.rowZ = new Float32Array(rows);
+    for (let k = 0; k < rows; k++) this.rowZ[k] = (k - (rows - 1) / 2) * rowSpacingM;
     this.n = Math.floor(TANK_LENGTH_M / TABLE_DX_M) + 2;
-    this.ys = new Float32Array(this.n);
-    this.slopes = new Float32Array(this.n);
-    for (let i = 0; i < this.n; i++) {
-      this.ys[i] = bedAnalytic(preset, depthM, i * TABLE_DX_M);
+    this.ys = new Float32Array(rows * this.n);
+    this.slopes = new Float32Array(rows * this.n);
+    for (let k = 0; k < rows; k++) {
+      for (let i = 0; i < this.n; i++) {
+        this.ys[k * this.n + i] = bedAnalytic(preset, depthM, i * TABLE_DX_M, this.rowZ[k]);
+      }
     }
-    for (let i = 0; i < this.n; i++) {
-      const a = this.ys[Math.max(0, i - 1)];
-      const b = this.ys[Math.min(this.n - 1, i + 1)];
-      this.slopes[i] = (b - a) / (2 * TABLE_DX_M);
+    this.recomputeSlopes();
+  }
+
+  recomputeSlopes(): void {
+    const { n, ys, slopes } = this;
+    for (let k = 0; k < this.rows; k++) {
+      const o = k * n;
+      for (let i = 0; i < n; i++) {
+        const a = ys[o + Math.max(0, i - 1)];
+        const b = ys[o + Math.min(n - 1, i + 1)];
+        slopes[o + i] = (b - a) / (2 * TABLE_DX_M);
+      }
     }
   }
 
-  /** Bed elevation b(x), clamped to the tank. */
-  bedY(x: number): number {
+  /** Bed elevation b(x) on a given row, clamped to the tank. */
+  bedY(x: number, row: number): number {
     const f = Math.min(this.n - 1.001, Math.max(0, x * (1 / TABLE_DX_M)));
     const i = Math.floor(f);
     const t = f - i;
-    return this.ys[i] * (1 - t) + this.ys[i + 1] * t;
+    const o = row * this.n + i;
+    return this.ys[o] * (1 - t) + this.ys[o + 1] * t;
   }
 
-  /** db/dx at x (from the same table). */
-  bedSlope(x: number): number {
+  bedSlope(x: number, row: number): number {
     const f = Math.min(this.n - 1.001, Math.max(0, x * (1 / TABLE_DX_M)));
     const i = Math.floor(f);
     const t = f - i;
-    return this.slopes[i] * (1 - t) + this.slopes[i + 1] * t;
+    const o = row * this.n + i;
+    return this.slopes[o] * (1 - t) + this.slopes[o + 1] * t;
   }
 
-  /** Shoreward-most x where the bed crosses still-water level (y = 0). */
-  shorelineX(): number {
-    for (let i = 0; i < this.n; i++) {
-      if (this.ys[i] >= 0) return i * TABLE_DX_M;
+  /** Integral of bed elevation over x and z-rows (sediment volume
+   *  proxy; relative drift is the conservation check). */
+  volume(): number {
+    let s = 0;
+    for (let i = 0; i < this.ys.length; i++) s += this.ys[i];
+    return s * TABLE_DX_M;
+  }
+
+  /** Highest bed point in [x0,x1] on a row (bar crest position/height). */
+  crestIn(x0: number, x1: number, row: number): { x: number; y: number } {
+    let bx = x0;
+    let by = -Infinity;
+    const i0 = Math.max(0, Math.floor(x0 / TABLE_DX_M));
+    const i1 = Math.min(this.n - 1, Math.ceil(x1 / TABLE_DX_M));
+    const o = row * this.n;
+    for (let i = i0; i <= i1; i++) {
+      if (this.ys[o + i] > by) {
+        by = this.ys[o + i];
+        bx = i * TABLE_DX_M;
+      }
     }
-    return TANK_LENGTH_M;
+    return { x: bx, y: by };
   }
 }

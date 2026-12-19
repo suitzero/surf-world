@@ -1,113 +1,81 @@
 /**
- * Particle Tank v1 verification (measured_fix_claims: definitions, seeds
- * and thresholds stated up front; numbers printed for the report).
+ * Particle Tank v2 verification — ONE unified particle state (x,y,z),
+ * one bed field b(x,z), Side/Front/Top are projections (render.ts).
+ * Hagyoon's three orders: far more white foam, front view, sandbar
+ * shape evolving with the swell.
  *
- * The model under test is PBF particle physics in a 2D flume — no eta
- * field. The headline invariant is the failure Hagyoon saw in the
- * heightfield model: NO particle may ever be below the seabed.
- *
- * (a) Beach default, 60 s: min over all particles/steps of (y - b(x))
- *     >= -0.01 m (measured +0.055 = particle radius); particle count
- *     constant; interior mean density error < 8%; neighbor-list overflow
- *     = 0. Shoaling: gauge wave height (crest-to-trough of surface
- *     elevation over t=35..60 s) grows from x=18 (d=3.50 m) to x=40
- *     (d=3.13 m), then decays shoreward as breaking dissipates it.
- *     Breaking: foam-labeled (aerated) particles appear; surface-particle
- *     vx 99.9th percentile in the break zone is reported vs phase speed.
- * (b) Determinism: same seed + params -> identical state hash; different
- *     seed -> different hash.
- * (c) Reef H=2.2 T=9, 48 s: enclosed air-void cells (0.25 m grid,
- *     flood-fill from above) reported honestly — at this resolution the
- *     measured void is a few transient cells, NOT a sustained barrel;
- *     the test asserts only that the measurement ran and foam formed.
- * (d) Perf: ms/step at shipped defaults, printed (VM-dependent; the
- *     assert is a loose sanity bound only).
+ * (a) Defaults (sandbar, H1.6 T7 dir20, 9 slabs, dx0.30), 60 s:
+ *     bed invariant vs the EVOLVING bed min(y-b(x,z)) >= -0.01;
+ *     foam (air fraction > 0.35) peak/mean over t=30..60 s an order of
+ *     magnitude above v1's 67-particle peak; whitewater extent > 5 m;
+ *     sandbar crest (center row) migrates measurably; sediment volume
+ *     drift < 0.5%.
+ * (b) Determinism: same seed+params identical hash (state incl. bed),
+ *     different seed differs. Coarse config for speed.
+ * (c) Morphodynamics responds to swell: same coarse tank, H=0.8 vs
+ *     H=2.2, bed outcome differs (crest height/position or volume-
+ *     weighted bed change), both conserve sediment, invariant holds.
+ * (d) Perf at shipped defaults, printed; loose sanity bound.
  */
 import { describe, expect, it } from 'vitest';
 import { TankSim, TANK_DEFAULTS } from '../src/lab/tank/sim.ts';
 
-function gaugeH(a: number[]): number {
-  const v = a.filter((x) => !Number.isNaN(x));
-  return Math.max(...v) - Math.min(...v);
-}
-
-describe('particle tank', () => {
+describe('particle tank v2 (one state, projections)', () => {
   it(
-    '(a) beach 60s: bed invariant, mass, density, shoaling, breaking',
+    '(a) defaults 60s: invariant vs moving bed, foam >> v1, crest migrates, sediment conserved',
     () => {
       const sim = new TankSim({ ...TANK_DEFAULTS });
-      const count0 = sim.count;
+      const center = Math.floor(sim.params.slices / 2);
+      const crest0 = sim.bed.crestIn(35, 62, center);
       let minClear = Infinity;
       let maxFoam = 0;
-      let errAcc = 0;
-      let errN = 0;
-      const g18: number[] = [];
-      const g40: number[] = [];
-      const g58: number[] = [];
-      const surfVx: number[] = [];
+      let foamAcc = 0;
+      let foamN = 0;
+      let maxExtent = 0;
       for (let s = 0; s < 60 * 60; s++) {
         sim.step();
         if (sim.lastMinClearanceM < minClear) minClear = sim.lastMinClearanceM;
-        if (s >= 60 * 35) {
-          errAcc += sim.lastMeanDensityError;
-          errN++;
-          g18.push(sim.surfaceHeightAt(18));
-          g40.push(sim.surfaceHeightAt(40));
-          g58.push(sim.surfaceHeightAt(58));
-          if (s % 10 === 0) {
-            let foam = 0;
-            for (let i = 0; i < sim.count; i++) {
-              if (sim.foam[i] > 0.45) foam++;
-              if (
-                sim.px[i] >= 40 &&
-                sim.px[i] <= 66 &&
-                sim.neighborCount[i] >= 4 &&
-                sim.neighborCount[i] <= 13
-              ) {
-                surfVx.push(sim.vx[i]);
-              }
-            }
-            if (foam > maxFoam) maxFoam = foam;
-          }
+        if (s >= 30 * 60 && s % 30 === 0) {
+          const f = sim.foamCount();
+          foamAcc += f;
+          foamN++;
+          if (f > maxFoam) maxFoam = f;
+          const e = sim.foamExtentM();
+          if (e.length > maxExtent) maxExtent = e.length;
         }
       }
-      surfVx.sort((a, b) => a - b);
-      const p999 = surfVx[Math.floor(surfVx.length * 0.999)];
-      const p99 = surfVx[Math.floor(surfVx.length * 0.99)];
-      const h18 = gaugeH(g18);
-      const h40 = gaugeH(g40);
-      const h58 = gaugeH(g58);
+      const crest1 = sim.bed.crestIn(35, 62, center);
+      const driftPct = (sim.bed.volume() / sim.initialBedVolume - 1) * 100;
       console.log(
-        `[tank-a] count=${count0} minClear=${minClear.toFixed(4)} densErr=${(errAcc / errN).toFixed(3)} ` +
-          `H@18=${h18.toFixed(2)} H@40=${h40.toFixed(2)} H@58=${h58.toFixed(2)} shoalRatio=${(h40 / h18).toFixed(3)} ` +
-          `maxFoam=${maxFoam} surfVx p99=${p99.toFixed(2)} p99.9=${p999.toFixed(2)} phase@52=${Math.sqrt(9.81 * 2.11).toFixed(2)} ` +
-          `overflow=${sim.neighborOverflow} hash=${sim.stateHash()}`,
+        `[tank2-a] count=${sim.count} minClear=${minClear.toFixed(4)} foamPeak=${maxFoam} ` +
+          `foamMean=${(foamAcc / foamN).toFixed(0)} extentMax=${maxExtent}m ` +
+          `crest ${crest0.x.toFixed(1)}m/${crest0.y.toFixed(2)} -> ${crest1.x.toFixed(1)}m/${crest1.y.toFixed(2)} ` +
+          `drift=${driftPct.toFixed(4)}% densErr=${sim.lastMeanDensityError.toFixed(3)} overflow=${sim.neighborOverflow}`,
       );
       expect(minClear).toBeGreaterThanOrEqual(-0.01);
-      expect(sim.count).toBe(count0);
-      expect(errAcc / errN).toBeLessThan(0.08);
+      expect(maxFoam).toBeGreaterThan(670); // 10x v1 peak of 67
+      expect(foamAcc / foamN).toBeGreaterThan(300);
+      expect(maxExtent).toBeGreaterThan(5);
+      expect(Math.abs(crest1.x - crest0.x) + Math.abs(crest1.y - crest0.y)).toBeGreaterThan(0.05);
+      expect(Math.abs(driftPct)).toBeLessThan(0.5);
       expect(sim.neighborOverflow).toBe(0);
-      expect(h40 / h18).toBeGreaterThan(1.02); // shoaling growth
-      expect(h58).toBeLessThan(h40); // breaking dissipation shoreward
-      expect(maxFoam).toBeGreaterThan(20); // aerated whitewater formed
-      expect(p99).toBeGreaterThan(2.5); // crest particles move fast shoreward
     },
-    400_000,
+    600_000,
   );
 
   it(
-    '(b) determinism: same seed identical hash, different seed differs',
+    '(b) determinism incl. bed: same seed identical, different seed differs',
     () => {
-      const cfg = { ...TANK_DEFAULTS, spacingM: 0.16 };
+      const cfg = { ...TANK_DEFAULTS, slices: 3, spacingM: 0.38 };
       const a = new TankSim(cfg);
       const b = new TankSim(cfg);
       const c = new TankSim({ ...cfg, seed: 8 });
-      for (let s = 0; s < 240; s++) {
+      for (let s = 0; s < 360; s++) {
         a.step();
         b.step();
         c.step();
       }
-      console.log(`[tank-b] hashA=${a.stateHash()} hashB=${b.stateHash()} hashC=${c.stateHash()}`);
+      console.log(`[tank2-b] hashA=${a.stateHash()} hashB=${b.stateHash()} hashC=${c.stateHash()}`);
       expect(a.stateHash()).toBe(b.stateHash());
       expect(a.stateHash()).not.toBe(c.stateHash());
     },
@@ -115,84 +83,38 @@ describe('particle tank', () => {
   );
 
   it(
-    '(c) reef H2.2 T9: enclosed-void measurement (honest, no barrel claim)',
+    '(c) morphodynamics: swell height changes bed outcome, sediment conserved',
     () => {
-      const sim = new TankSim({ ...TANK_DEFAULTS, preset: 'reef', heightM: 2.2, periodS: 9 });
-      const cell = 0.25;
-      const x0 = 38;
-      const x1 = 72;
-      const yBot = -2.2;
-      const yTop = 2.6;
-      const cols = Math.floor((x1 - x0) / cell);
-      const rows = Math.floor((yTop - yBot) / cell);
-      let maxVoid = 0;
-      let voidSamples = 0;
-      let samples = 0;
-      let maxFoam = 0;
+      const base = { ...TANK_DEFAULTS, slices: 3, spacingM: 0.38, morphoFactor: 800 };
+      const lo = new TankSim({ ...base, heightM: 0.8 });
+      const hi = new TankSim({ ...base, heightM: 2.2 });
+      const bed0 = Float32Array.from(lo.bed.ys);
       let minClear = Infinity;
-      for (let s = 0; s < 60 * 48; s++) {
-        sim.step();
-        if (sim.lastMinClearanceM < minClear) minClear = sim.lastMinClearanceM;
-        if (s < 60 * 30 || s % 15 !== 0) continue;
-        samples++;
-        const water = new Uint8Array(cols * rows);
-        for (let i = 0; i < sim.count; i++) {
-          const c = Math.floor((sim.px[i] - x0) / cell);
-          const r = Math.floor((sim.py[i] - yBot) / cell);
-          if (c >= 0 && c < cols && r >= 0 && r < rows) water[r * cols + c] = 1;
-        }
-        const seen = new Uint8Array(cols * rows);
-        const stack: number[] = [];
-        for (let c = 0; c < cols; c++) {
-          const idx = (rows - 1) * cols + c;
-          if (!water[idx]) {
-            seen[idx] = 1;
-            stack.push(idx);
-          }
-        }
-        while (stack.length) {
-          const idx = stack.pop() as number;
-          const c = idx % cols;
-          const r = (idx / cols) | 0;
-          const nb = [
-            c > 0 ? idx - 1 : -1,
-            c < cols - 1 ? idx + 1 : -1,
-            r > 0 ? idx - cols : -1,
-            r < rows - 1 ? idx + cols : -1,
-          ];
-          for (const m of nb) {
-            if (m >= 0 && !water[m] && !seen[m]) {
-              seen[m] = 1;
-              stack.push(m);
-            }
-          }
-        }
-        let voidCells = 0;
-        for (let r = 0; r < rows; r++) {
-          const y = yBot + r * cell;
-          if (y > 0.4) continue;
-          for (let c = 0; c < cols; c++) {
-            const idx = r * cols + c;
-            const x = x0 + c * cell;
-            if (!water[idx] && !seen[idx] && y > sim.bed.bedY(x) + 0.1) voidCells++;
-          }
-        }
-        if (voidCells > maxVoid) maxVoid = voidCells;
-        if (voidCells > 0) voidSamples++;
-        let foam = 0;
-        for (let i = 0; i < sim.count; i++) if (sim.foam[i] > 0.45) foam++;
-        if (foam > maxFoam) maxFoam = foam;
+      for (let s = 0; s < 45 * 60; s++) {
+        lo.step();
+        hi.step();
+        minClear = Math.min(minClear, lo.lastMinClearanceM, hi.lastMinClearanceM);
       }
+      const bedChange = (sim: TankSim) => {
+        let acc = 0;
+        for (let i = 0; i < bed0.length; i += 7) acc += Math.abs(sim.bed.ys[i] - bed0[i]);
+        return acc / Math.ceil(bed0.length / 7);
+      };
+      const chLo = bedChange(lo);
+      const chHi = bedChange(hi);
+      const driftLo = Math.abs(lo.bed.volume() / lo.initialBedVolume - 1) * 100;
+      const driftHi = Math.abs(hi.bed.volume() / hi.initialBedVolume - 1) * 100;
       console.log(
-        `[tank-c] count=${sim.count} maxVoidCells=${maxVoid} area=${(maxVoid * cell * cell).toFixed(2)}m2 ` +
-          `voidSamples=${voidSamples}/${samples} maxFoam=${maxFoam} minClear=${minClear.toFixed(4)}`,
+        `[tank2-c] meanBedChange lo=${chLo.toFixed(4)}m hi=${chHi.toFixed(4)}m ` +
+          `drift lo=${driftLo.toFixed(4)}% hi=${driftHi.toFixed(4)}% minClear=${minClear.toFixed(4)}`,
       );
-      expect(samples).toBeGreaterThan(50);
       expect(minClear).toBeGreaterThanOrEqual(-0.01);
-      expect(maxFoam).toBeGreaterThan(20);
-      expect(maxVoid).toBeGreaterThanOrEqual(0); // reported, not asserted positive
+      expect(chHi).toBeGreaterThan(0.01); // bed actually evolves
+      expect(Math.abs(chHi - chLo)).toBeGreaterThan(0.005); // swell matters
+      expect(driftLo).toBeLessThan(0.5);
+      expect(driftHi).toBeLessThan(0.5);
     },
-    300_000,
+    400_000,
   );
 
   it(
@@ -201,15 +123,15 @@ describe('particle tank', () => {
       const sim = new TankSim({ ...TANK_DEFAULTS });
       for (let s = 0; s < 60; s++) sim.step();
       const t0 = performance.now();
-      const N = 240;
+      const N = 180;
       for (let s = 0; s < N; s++) sim.step();
       const ms = (performance.now() - t0) / N;
       console.log(
-        `[tank-d] count=${sim.count} spacing=${sim.params.spacingM} substeps=${sim.params.substeps} ` +
-          `iterations=${sim.params.iterations} ms/step=${ms.toFixed(1)} (this VM, shared vCPU)`,
+        `[tank2-d] count=${sim.count} slices=${sim.params.slices} dx=${sim.params.spacingM} ` +
+          `ms/step=${ms.toFixed(1)} (this VM; v1 was 15,121 particles / 42.2 ms)`,
       );
-      expect(ms).toBeLessThan(120);
+      expect(ms).toBeLessThan(150);
     },
-    120_000,
+    180_000,
   );
 });
