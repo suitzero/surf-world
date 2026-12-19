@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#072a40" />
+    <title>SURFWORLD — PARTICLE TANK</title>
+    <style>
+      body { margin: 0; background: #04182b; color: #dff3ff; font-family: ui-monospace, Menlo, monospace; }
+      #app { max-width: 1180px; margin: 0 auto; padding: 10px 14px 30px; }
+      header { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; justify-content: space-between; }
+      .brand { font-size: 20px; font-weight: 700; letter-spacing: 1px; }
+      #config-string { color: #8fd8ff; font-size: 13px; }
+      #seed-label { color: #ffd166; font-size: 13px; }
+      .view { background: #06263d; border: 1px solid #0e4258; padding: 6px; margin-top: 10px; }
+      .view h3 { margin: 2px 0 6px; font-size: 12px; color: #8fd8ff; letter-spacing: 1px; font-weight: 600; }
+      .view canvas { width: 100%; height: auto; display: block; background: #06263d; }
+      .panel { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; background: #06263d; border: 1px solid #0e4258; padding: 10px 12px; align-items: end; }
+      .ctl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+      .ctl strong { color: #ffd166; }
+      button { background: #0e4258; color: #dff3ff; border: 1px solid #2a7ea6; padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+      select, input[type="range"], input[type="number"] { accent-color: #2a7ea6; }
+      input[type="number"] { width: 64px; background: #04182b; color: #dff3ff; border: 1px solid #2a7ea6; padding: 4px 6px; font: inherit; font-size: 12px; }
+      .readout { background: #06263d; border: 1px solid #0e4258; padding: 8px 12px; font-size: 12.5px; line-height: 1.65; margin-top: 10px; }
+      .readout b { color: #ffd166; font-weight: 600; }
+      .hint { color: #7fb6cf; font-size: 12px; line-height: 1.6; }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <span class="brand">🌊 SURFWORLD — PARTICLE TANK</span>
+        <span id="config-string">–</span>
+        <span id="seed-label">seed 7</span>
+      </header>
+
+      <div class="view">
+        <h3>SIDE — particle wave flume (water = particles, no heightfield · vertical ×2)</h3>
+        <canvas id="cv-tank" width="1140" height="300"></canvas>
+      </div>
+
+      <section class="panel" aria-label="Particle Tank parameters">
+        <div class="ctl">
+          <label for="sel-preset">Bathymetry</label>
+          <select id="sel-preset">
+            <option value="beach" selected>Beach slope</option>
+            <option value="sandbar">Sandbar</option>
+            <option value="reef">Reef step</option>
+          </select>
+        </div>
+        <div class="ctl">
+          <label for="rng-height">Swell height <strong id="val-height">1.6 m</strong></label>
+          <input id="rng-height" type="range" min="0.4" max="2.6" step="0.1" value="1.6" />
+        </div>
+        <div class="ctl">
+          <label for="rng-period">Period <strong id="val-period">7.0 s</strong></label>
+          <input id="rng-period" type="range" min="4" max="11" step="0.5" value="7" />
+        </div>
+        <div class="ctl">
+          <label for="rng-depth">Still-water depth <strong id="val-depth">3.5 m</strong></label>
+          <input id="rng-depth" type="range" min="2" max="4.5" step="0.25" value="3.5" />
+        </div>
+        <div class="ctl">
+          <label for="sel-spacing">Particle spacing <strong id="val-spacing">0.11 m</strong></label>
+          <select id="sel-spacing">
+            <option value="0.08">0.08 m (more particles)</option>
+            <option value="0.11" selected>0.11 m</option>
+            <option value="0.13">0.13 m</option>
+            <option value="0.16">0.16 m (fewer, faster)</option>
+          </select>
+        </div>
+        <div class="ctl">
+          <label for="inp-seed">Seed</label>
+          <input id="inp-seed" type="number" value="7" />
+        </div>
+        <div class="ctl">
+          <button id="btn-pause" type="button">Pause</button>
+        </div>
+        <div class="ctl">
+          <button id="btn-step" type="button">Step</button>
+        </div>
+        <div class="ctl">
+          <button id="btn-reset" type="button">Reset</button>
+        </div>
+        <div class="ctl">
+          <button id="btn-view-full" type="button">Full view</button>
+        </div>
+        <div class="ctl">
+          <button id="btn-view-break" type="button">Break zone</button>
+        </div>
+      </section>
+
+      <div class="readout" id="readout">–</div>
+      <p class="hint">
+        Position-based fluid particles in a 2D flume: the paddle makes waves, the bed is solid,
+        and shoaling / breaking / whitewater emerge from the particles — nothing is scripted.
+        Height and period apply live; bathymetry, depth, spacing and seed rebuild the tank.
+        Same seed + same settings = identical run.
+      </p>
+    </div>
+    <script type="module" src="/src/lab/tank/main.ts"></script>
+  </body>
+</html>

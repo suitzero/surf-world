@@ -9,6 +9,7 @@ export default defineConfig({
       input: {
         main: 'index.html',
         wavelab: 'wavelab.html',
+        tank: 'tank.html',
       },
     },
   },
