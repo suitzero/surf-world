@@ -36,7 +36,7 @@ export const G = 9.81;
 export interface SwellParams {
   heightM: number; // offshore (deep-water) wave height
   periodS: number;
-  directionDeg: number; // + = coming from small z toward large z
+  directionDeg: number; // + = crest reaches large z first, so waves travel toward -z
   sets: boolean; // group waves into sets
 }
 

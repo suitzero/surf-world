@@ -121,6 +121,7 @@ ${COMMON}
 uniform sampler2D uBreak;
 uniform float uContours;
 uniform float uBreakOn;
+uniform float uDepthColor;
 uniform vec2 uDomain;
 in vec3 vP; in vec3 vN; in float vRock; out vec4 o;
 void main() {
@@ -142,6 +143,16 @@ void main() {
     c *= mix(vec3(0.85, 0.95, 0.95), vec3(0.25, 0.5, 0.6), clamp(depth * 0.15, 0.0, 1.0));
   } else {
     c *= 1.08; // dry sand
+  }
+  if (uDepthColor > 0.5 && depth > 0.0) {
+    // Depth colour map: red (awash) -> yellow -> green -> blue (deep).
+    vec3 pal;
+    if (depth < 1.0) pal = mix(vec3(0.95, 0.25, 0.18), vec3(1.0, 0.55, 0.15), depth);
+    else if (depth < 2.5) pal = mix(vec3(1.0, 0.55, 0.15), vec3(1.0, 0.9, 0.3), (depth - 1.0) / 1.5);
+    else if (depth < 5.0) pal = mix(vec3(1.0, 0.9, 0.3), vec3(0.35, 0.82, 0.45), (depth - 2.5) / 2.5);
+    else if (depth < 9.0) pal = mix(vec3(0.35, 0.82, 0.45), vec3(0.2, 0.6, 0.9), (depth - 5.0) / 4.0);
+    else pal = mix(vec3(0.2, 0.6, 0.9), vec3(0.12, 0.25, 0.65), clamp((depth - 9.0) / 5.0, 0.0, 1.0));
+    c = pal * (0.55 + 0.55 * max(dot(N, uSun), 0.0));
   }
   // Depth contours every 1 m (5 m bold), only under water.
   if (uContours > 0.5 && depth > 0.05) {
@@ -176,6 +187,7 @@ precision highp float;
 ${COMMON}
 uniform sampler2D uBreak;
 uniform float uBreakOn;
+uniform float uXray;
 uniform vec2 uDomain;
 in vec3 vP; in vec3 vN; in vec3 vA; out vec4 o;
 void main() {
@@ -236,6 +248,10 @@ void main() {
   float a = 0.18 + 0.82 * (1.0 - exp(-col * 0.13));
   a = clamp(a + smoothstep(0.15, 1.0, vP.y) * 0.9 + fm + F * 0.5 + lip, 0.0, 1.0);
   if (inside) a = 1.0;
+  if (uXray > 0.5) {
+    // See-through water: keep only foam, the lip and a hint of the wave body.
+    a = clamp(0.06 + fm * 0.7 + lip * 0.25 + smoothstep(0.3, 2.5, vP.y) * 0.3, 0.0, 1.0);
+  }
   float fog = 1.0 - exp(-length(vP - uCam) * 0.0009);
   c = mix(c, skyCol(normalize(vP - uCam)), fog * 0.6);
   vec3 outc = tonemap(c);
@@ -273,6 +289,15 @@ void main() {
   }
   o = vec4(tonemap(c * uColor.rgb), 1.0);
 }`;
+
+const OVL_VS = /* glsl */ `#version 300 es
+in vec3 aPos; in vec4 aCol; uniform mat4 uVP; out vec4 vCol;
+void main() { vCol = aCol; gl_Position = uVP * vec4(aPos, 1.0); }`;
+
+const OVL_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec4 vCol; out vec4 o;
+void main() { o = vec4(vCol.rgb * vCol.a, vCol.a); }`;
 
 const SPRAY_VS = /* glsl */ `#version 300 es
 in vec4 aP; uniform mat4 uVP; uniform float uScale; out float vA;
@@ -372,6 +397,13 @@ export class StudioRenderer {
   private waterProg: WebGLProgram;
   private capProg: WebGLProgram;
   private sprayProg: WebGLProgram;
+  private ovlProg: WebGLProgram;
+  private ovlVao: WebGLVertexArrayObject;
+  private ovlVbo: WebGLBuffer;
+  private ovlCount = 0;
+  depthColor = false;
+  xray = false;
+  private lastInvVP: Mat4 | null = null;
   private skyVao: WebGLVertexArrayObject;
   private bedVao: WebGLVertexArrayObject | null = null;
   private bedCount = 0;
@@ -404,6 +436,20 @@ export class StudioRenderer {
     this.waterProg = compile(gl, WATER_VS, WATER_FS);
     this.capProg = compile(gl, CAP_VS, CAP_FS);
     this.sprayProg = compile(gl, SPRAY_VS, SPRAY_FS);
+    this.ovlProg = compile(gl, OVL_VS, OVL_FS);
+    this.ovlVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.ovlVao);
+    this.ovlVbo = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.ovlVbo);
+    {
+      const ap = gl.getAttribLocation(this.ovlProg, 'aPos');
+      const ac = gl.getAttribLocation(this.ovlProg, 'aCol');
+      gl.enableVertexAttribArray(ap);
+      gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 28, 0);
+      gl.enableVertexAttribArray(ac);
+      gl.vertexAttribPointer(ac, 4, gl.FLOAT, false, 28, 12);
+    }
+    gl.bindVertexArray(null);
 
     // Sky: one big triangle.
     this.skyVao = gl.createVertexArray()!;
@@ -663,6 +709,7 @@ export class StudioRenderer {
     const proj = perspective((cam.fov * Math.PI) / 180, W / H, 0.3, 4000);
     const view = lookAt(cam.eye, cam.target, [0, 1, 0]);
     const vp = mul(proj, view);
+    this.lastInvVP = invert(vp);
     const cutZ = cut.on ? sliceZ(cut.slice) : 1e9;
 
     gl.clearColor(0.6, 0.8, 0.95, 1);
@@ -687,6 +734,7 @@ export class StudioRenderer {
       this.setCommon(this.bedProg, cam, vp, time, cutZ);
       gl.uniform1f(gl.getUniformLocation(this.bedProg, 'uContours'), this.contours ? 1 : 0);
       gl.uniform1f(gl.getUniformLocation(this.bedProg, 'uBreakOn'), this.showBreak ? 1 : 0);
+      gl.uniform1f(gl.getUniformLocation(this.bedProg, 'uDepthColor'), this.depthColor ? 1 : 0);
       gl.uniform2f(gl.getUniformLocation(this.bedProg, 'uDomain'), LX, LZ);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.breakTex);
@@ -703,6 +751,7 @@ export class StudioRenderer {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     this.setCommon(this.waterProg, cam, vp, time, cutZ);
     gl.uniform1f(gl.getUniformLocation(this.waterProg, 'uBreakOn'), this.breakOnWater ? 1 : 0);
+    gl.uniform1f(gl.getUniformLocation(this.waterProg, 'uXray'), this.xray || this.depthColor ? 1 : 0);
     gl.uniform2f(gl.getUniformLocation(this.waterProg, 'uDomain'), LX, LZ);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.breakTex);
@@ -728,8 +777,47 @@ export class StudioRenderer {
       gl.drawArrays(gl.POINTS, 0, spray.count);
       gl.depthMask(true);
     }
+    // Overlay (current arrows, section marker): always on top.
+    if (this.ovlCount) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.useProgram(this.ovlProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.ovlProg, 'uVP'), false, vp);
+      gl.bindVertexArray(this.ovlVao);
+      gl.drawArrays(gl.TRIANGLES, 0, this.ovlCount);
+      gl.enable(gl.DEPTH_TEST);
+    }
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
+  }
+
+  /** Overlay triangles: interleaved x,y,z,r,g,b,a (7 floats per vertex). */
+  setOverlay(data: Float32Array, vertexCount: number): void {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.ovlVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, vertexCount * 7), gl.DYNAMIC_DRAW);
+    this.ovlCount = vertexCount;
+  }
+
+  /** Where a screen point hits the still-water plane y = 0 (x, z), or null. */
+  pickGround(clientX: number, clientY: number): [number, number] | null {
+    const inv = this.lastInvVP;
+    if (!inv) return null;
+    const r = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - r.left) / r.width) * 2 - 1;
+    const ny = 1 - ((clientY - r.top) / r.height) * 2;
+    const un = (z: number) => {
+      const v = [nx, ny, z, 1];
+      const o = [0, 0, 0, 0];
+      for (let rr = 0; rr < 4; rr++) for (let c = 0; c < 4; c++) o[rr] += inv[c * 4 + rr] * v[c];
+      return [o[0] / o[3], o[1] / o[3], o[2] / o[3]];
+    };
+    const a = un(-1);
+    const b = un(1);
+    const dy = b[1] - a[1];
+    if (Math.abs(dy) < 1e-9) return null;
+    const t = -a[1] / dy;
+    if (t < 0 || t > 1) return null;
+    return [a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t];
   }
 
   private drawCaps(cam: CameraState, vp: Mat4, time: number, slice: number, poly: number[]): void {

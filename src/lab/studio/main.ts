@@ -4,6 +4,9 @@
  */
 import { LX, LZ, PRESETS, makeBathymetry } from './bathy.ts';
 import type { StudioPreset } from './bathy.ts';
+import { CurrentField } from './currents.ts';
+import { ARROW_M_PER_MS, OverlayBuilder, SectionPanel } from './overlay.ts';
+import type { SectionOnset } from './overlay.ts';
 import { Spray, StudioRenderer } from './render.ts';
 import type { CameraState } from './render.ts';
 import { SurfaceBuilder } from './surface.ts';
@@ -32,10 +35,37 @@ const state = {
   paused: false,
   cut: false,
   cutSlice: NS >> 1,
+  section: window.innerWidth > 820,
+  flowSurface: false,
+  flowBottom: false,
   seed: 7,
 };
 
 let model: WaveModel;
+let currents: CurrentField;
+const overlay = new OverlayBuilder();
+const sectionPanel = new SectionPanel($<HTMLCanvasElement>('section'));
+const sectionOnsets: SectionOnset[][] = Array.from({ length: NS }, () => []);
+
+/** Feed break onsets to the break map and the per-section history. */
+function drainOnsets(): void {
+  const on = model.onsets.splice(0);
+  if (!on.length) return;
+  renderer.addOnsets(on);
+  for (let k = 0; k < on.length; k += 3) {
+    const j = Math.min(NS - 1, Math.max(0, Math.floor(on[k + 1] / SLICE_DZ)));
+    const list = sectionOnsets[j];
+    list.push({ x: on[k], hol: on[k + 2], t: model.t });
+    if (list.length > 24) list.shift();
+  }
+}
+
+/** One wave-model step plus the current solver's forcing. */
+function stepSim(dt: number): void {
+  model.step(dt);
+  currents.accumulate(model, dt);
+  if (currents.pending() >= 0.3) currents.update();
+}
 
 function rebuild(): void {
   const bathy = makeBathymetry(state.preset);
@@ -48,9 +78,16 @@ function rebuild(): void {
   surface.foam.v.fill(0);
   spray.count = 0;
   // Pre-roll so waves are already arriving when the page shows.
-  const pre = Number(params.get('preroll') ?? 22);
-  for (let t = 0; t < pre; t += 1 / 30) model.step(1 / 30);
-  renderer.addOnsets(model.onsets.splice(0));
+  currents = new CurrentField(model);
+  for (const l of sectionOnsets) l.length = 0;
+  const pre = Number(params.get('preroll') ?? 36);
+  for (let t = 0; t < pre; t += 1 / 30) {
+    model.step(1 / 30);
+    currents.accumulate(model, 1 / 30);
+    // Spin the circulation up faster than real time while pre-rolling.
+    if (currents.pending() >= 1) currents.update(t > 12 ? 6 : 1);
+  }
+  drainOnsets();
   $('preset-note').textContent = PRESETS.find((p) => p.id === state.preset)?.note ?? '';
 }
 
@@ -152,7 +189,6 @@ const pointers = new Map<number, { x: number; y: number }>();
 let pinchDist = 0;
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
-  following = false;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   anim = null;
 });
@@ -166,6 +202,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (!p) return;
   const dx = e.clientX - p.x;
   const dy = e.clientY - p.y;
+  if (Math.abs(dx) + Math.abs(dy) > 2) following = false;
   p.x = e.clientX;
   p.y = e.clientY;
   if (pointers.size === 2) {
@@ -322,6 +359,95 @@ function updateReadout(now: number): void {
     <div>▶ right: ${fmtPeel(s.peelRight, s.angleRight)}</div>`;
 }
 
+// ---------------------------------------------------------------- overlays
+
+function camScale(): number {
+  const d = Math.hypot(cam.eye[0] - cam.target[0], cam.eye[1] - cam.target[1], cam.eye[2] - cam.target[2]);
+  return Math.min(4, Math.max(0.5, d / 60));
+}
+
+function buildOverlay(): void {
+  overlay.reset();
+  const sc = camScale();
+  const flow = state.flowSurface || state.flowBottom;
+  // In the side cut only the vertical profile on the cut plane is drawn
+  // (layer arrows in front of the plane would hide the cross-section).
+  if (state.flowBottom && !state.cut) overlay.layer(currents, model, 0, sc, state.flowSurface);
+  if (state.flowSurface && !state.cut) overlay.layer(currents, model, 1, sc, false);
+  if (flow && state.cut) overlay.sectionProfile(currents, model, state.cutSlice, sliceZ(state.cutSlice) + 0.15, Math.min(1.5, sc));
+  if (state.section && !state.cut) overlay.sectionMarker(state.cutSlice, sc);
+  renderer.setOverlay(overlay.data, overlay.n);
+  $('flow-legend').style.display = flow ? 'block' : 'none';
+}
+
+function toggle(id: string, get: () => boolean, set: (v: boolean) => void, after?: () => void): void {
+  const els = document.querySelectorAll<HTMLButtonElement>(`[data-toggle="${id}"]`);
+  const sync = () => els.forEach((b) => b.classList.toggle('active', get()));
+  els.forEach((b) =>
+    b.addEventListener('click', () => {
+      set(!get());
+      sync();
+      after?.();
+    })
+  );
+  sync();
+}
+
+const sectionEl = $('section');
+function syncSection(): void {
+  sectionEl.style.display = state.section ? 'block' : 'none';
+  document.body.classList.toggle('has-section', state.section);
+}
+toggle('depthcolor', () => renderer.depthColor, (v) => (renderer.depthColor = v));
+toggle('xray', () => renderer.xray, (v) => (renderer.xray = v));
+toggle('section', () => state.section, (v) => (state.section = v), syncSection);
+toggle('flow-surface', () => state.flowSurface, (v) => (state.flowSurface = v));
+toggle('flow-bottom', () => state.flowBottom, (v) => (state.flowBottom = v));
+// Top-bar FLOW: both layers on/off.
+toggle(
+  'flow',
+  () => state.flowSurface || state.flowBottom,
+  (v) => {
+    state.flowSurface = v;
+    state.flowBottom = v;
+  },
+  () =>
+    document.querySelectorAll<HTMLButtonElement>('[data-toggle^="flow-"]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.toggle === 'flow-surface' ? state.flowSurface : state.flowBottom);
+    })
+);
+document.querySelectorAll<HTMLButtonElement>('[data-toggle^="flow-"]').forEach((b) =>
+  b.addEventListener('click', () =>
+    document.querySelectorAll<HTMLButtonElement>('[data-toggle="flow"]').forEach((t) => t.classList.toggle('active', state.flowSurface || state.flowBottom))
+  )
+);
+$('flow-legend').textContent = `FLOW  ━▶ surface (cyan)  ━▶ near bed (orange)  · ${ARROW_M_PER_MS} m arrow = 1 m/s`;
+syncSection();
+
+// Tap (no drag) on the scene picks the section under the finger.
+let tapStart: { x: number; y: number; t: number } | null = null;
+canvas.addEventListener('pointerdown', (e) => {
+  tapStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+});
+canvas.addEventListener('pointerup', (e) => {
+  if (!tapStart) return;
+  const moved = Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y);
+  const quick = performance.now() - tapStart.t < 350;
+  tapStart = null;
+  if (moved > 6 || !quick) return;
+  const hit = renderer.pickGround(e.clientX, e.clientY);
+  if (!hit) return;
+  const [x, z] = hit;
+  if (x < -10 || x > LX + 10 || z < 0 || z > LZ) return;
+  state.cutSlice = Math.min(NS - 1, Math.max(0, Math.floor(z / SLICE_DZ)));
+  if (!state.section && !state.cut) {
+    state.section = true;
+    syncSection();
+    document.querySelectorAll<HTMLButtonElement>('[data-toggle="section"]').forEach((b) => b.classList.add('active'));
+  }
+  syncCutUi();
+});
+
 // ---------------------------------------------------------------- loop
 
 const SIM_DT = 1 / 60;
@@ -341,7 +467,7 @@ function frame(now: number): void {
     acc += realDt * state.speed;
     let n = 0;
     while (acc >= SIM_DT && n < 6) {
-      model.step(SIM_DT);
+      stepSim(SIM_DT);
       acc -= SIM_DT;
       simDt += SIM_DT;
       n++;
@@ -352,7 +478,7 @@ function frame(now: number): void {
   if (simDt > 0 || frames === 0) {
     surface.build(model, simDt, spray);
     spray.step(simDt);
-    if (model.onsets.length) renderer.addOnsets(model.onsets.splice(0));
+    drainOnsets();
   }
   if (following && !state.paused) {
     const c = model.activeCurl();
@@ -392,9 +518,13 @@ function frame(now: number): void {
       syncOrbitFromCam();
     }
   }
-  if (state.cut) surface.slicePolyline(state.cutSlice, poly);
+  if (state.cut || state.section) surface.slicePolyline(state.cutSlice, poly);
+  buildOverlay();
   renderer.render(cam, surface.data, spray, simTime, { on: state.cut, slice: state.cutSlice, poly });
   updateReadout(now);
+  if (state.section) {
+    sectionPanel.draw(model, state.cutSlice, poly, sectionOnsets[state.cutSlice], state.flowSurface || state.flowBottom ? currents : null);
+  }
   frames++;
   if (now - fpsT > 1000) {
     fpsEl.textContent = `${Math.round((frames * 1000) / (now - fpsT))} fps · t ${model.t.toFixed(0)} s · slice z ${(state.cutSlice * SLICE_DZ).toFixed(0)} m`;
@@ -421,11 +551,11 @@ requestAnimationFrame((t) => {
 (window as unknown as { studio: unknown }).studio = {
   advance(seconds: number) {
     for (let t = 0; t < seconds; t += SIM_DT) {
-      model.step(SIM_DT);
+      stepSim(SIM_DT);
       surface.build(model, SIM_DT, spray);
       spray.step(SIM_DT);
     }
-    renderer.addOnsets(model.onsets.splice(0));
+    drainOnsets();
   },
   setView: (v: ViewName) => setView(v, true),
   setCam: (eye: number[], target: number[], fov: number) => {
@@ -433,6 +563,15 @@ requestAnimationFrame((t) => {
     syncOrbitFromCam();
   },
   focus: () => focus(),
+  set: (k: string, v: boolean) => {
+    if (k === 'depthColor') renderer.depthColor = v;
+    else if (k === 'xray') renderer.xray = v;
+    else (state as unknown as Record<string, unknown>)[k] = v;
+    syncSection();
+  },
+  setSlice: (j: number) => {
+    state.cutSlice = j;
+  },
   snapFollow: () => {
     const c = model.activeCurl();
     if (!c) return false;

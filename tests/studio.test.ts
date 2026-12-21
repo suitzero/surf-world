@@ -18,13 +18,21 @@
  * (f) Determinism: same seed + params -> identical summaries.
  * (g) The surface mesh is finite and really overhangs at some instant on
  *     the reef (a column whose x is behind the previous column's x).
+ * (h) Currents, gentle beach, normal swell: in the surf zone the flow near
+ *     the bed is offshore (undertow) and at the surface shoreward; mean
+ *     alongshore current |V| < 0.1 m/s (no longshore drive).
+ * (i) Sandbar: depth-mean flow in the rip channel (z = 100) between the bar
+ *     and the shore is offshore, at > 0.2 m/s.
+ * (j) Oblique swell on the beach drives a longshore current along the wave
+ *     travel direction (-z for +15 deg), |V| > 0.1 m/s, mirrored at -15 deg.
  */
 import { describe, expect, it } from 'vitest';
 import { makeBathymetry } from '../src/lab/studio/bathy.ts';
 import type { StudioPreset } from '../src/lab/studio/bathy.ts';
 import { FRONT_END_X, N_CTRL, evalFront, frontControls } from '../src/lab/studio/profile.ts';
+import { CurrentField } from '../src/lab/studio/currents.ts';
 import { NU, STRIDE, SurfaceBuilder } from '../src/lab/studio/surface.ts';
-import { NS, WaveModel } from '../src/lab/studio/waves.ts';
+import { NS, SLICE_DZ, WaveModel } from '../src/lab/studio/waves.ts';
 import type { WaveSummary } from '../src/lab/studio/waves.ts';
 
 function run(preset: StudioPreset, dir = 0, seconds = 110, seed = 7): WaveModel {
@@ -141,5 +149,83 @@ describe('Wave Studio surface', () => {
     for (const v of s.data) expect(Number.isFinite(v)).toBe(true);
     console.log(`[studio g] max overhang ${maxBack.toFixed(2)} m`);
     expect(maxBack).toBeGreaterThan(0.8);
+  });
+});
+
+function flow(preset: StudioPreset, dir: number): { m: WaveModel; c: CurrentField } {
+  const m = new WaveModel(makeBathymetry(preset), { heightM: 1.8, periodS: 12, directionDeg: dir, sets: false }, 7);
+  const c = new CurrentField(m);
+  // 90 s of waves; after 20 s the circulation is spun up 5x faster (same
+  // period-averaged forcing replayed), as the page does while pre-rolling.
+  for (let t = 0; t < 90; t += 1 / 30) {
+    m.step(1 / 30);
+    c.accumulate(m, 1 / 30);
+    if (c.pending() >= 1) c.update(t > 20 ? 5 : 1);
+  }
+  return { m, c };
+}
+
+describe('Wave Studio currents', () => {
+  const o = [0, 0];
+  it('(h) undertow near the bed, shoreward at the surface, no longshore drive', () => {
+    const { m, c } = flow('beach', 0);
+    let bed = 0;
+    let top = 0;
+    let v = 0;
+    let n = 0;
+    for (let j = 10; j < NS - 10; j += 4)
+      for (let x = 180; x < 225; x += 4) {
+        const d = -m.table.bed(j, x);
+        if (d < 0.5 || d > 2.6) continue;
+        c.sample(x, j, 0, o);
+        bed += o[0];
+        c.sample(x, j, 1, o);
+        top += o[0];
+        c.sample(x, j, 0.5, o);
+        v += o[1];
+        n++;
+      }
+    console.log(`[studio h] surf zone mean u bed ${(bed / n).toFixed(2)} surface ${(top / n).toFixed(2)} V ${(v / n).toFixed(2)} m/s`);
+    expect(bed / n).toBeLessThan(-0.05);
+    expect(top / n).toBeGreaterThan(0.1);
+    expect(Math.abs(v / n)).toBeLessThan(0.1);
+  });
+
+  it('(i) rip current in the sandbar channel', () => {
+    const { m, c } = flow('sandbar', 0);
+    const j = Math.round(100 / SLICE_DZ);
+    let u = 0;
+    let n = 0;
+    for (let x = 150; x < 200; x += 2) {
+      if (-m.table.bed(j, x) < 0.5) continue;
+      for (const s of [0, 0.25, 0.5, 0.75, 1]) {
+        c.sample(x, j, s, o);
+        u += o[0];
+        n++;
+      }
+    }
+    console.log(`[studio i] rip channel depth-mean u ${(u / n).toFixed(2)} m/s`);
+    expect(u / n).toBeLessThan(-0.2);
+  });
+
+  it('(j) oblique swell drives a longshore current along the wave travel', () => {
+    const mean = (dir: number) => {
+      const { m, c } = flow('beach', dir);
+      let v = 0;
+      let n = 0;
+      for (let j = 20; j < NS - 20; j += 4)
+        for (let x = 180; x < 225; x += 4) {
+          if (-m.table.bed(j, x) < 0.5) continue;
+          c.sample(x, j, 0.5, o);
+          v += o[1];
+          n++;
+        }
+      return v / n;
+    };
+    const a = mean(15);
+    const b = mean(-15);
+    console.log(`[studio j] longshore V +15deg ${a.toFixed(2)} -15deg ${b.toFixed(2)} m/s`);
+    expect(a).toBeLessThan(-0.1);
+    expect(b).toBeGreaterThan(0.1);
   });
 });

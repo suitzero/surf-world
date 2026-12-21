@@ -47,10 +47,23 @@ the bathymetry decides, and draw the shape with a proper breaking-wave model.
   accumulated **break map** (yellow = spilling, red = plunging).
 - **Readout**: break depth, Hb, H/d, ξ, breaker type, and peel speed / peel
   angle per direction (atan(c / v_peel); ~0° = closeout).
+- **Seabed reading** (each toggleable): 1 m contours, depth colour map
+  (red awash → yellow → green → blue deep), see-through water, and a 2D
+  **section panel** (vertically exaggerated bed profile, live surface with
+  the curl, where waves broke on that section and at what depth). Tap the
+  scene to pick the section; the section is marked across the 3D view.
+- **Wave-driven currents** (`currents.ts`, toggle surface / near-bed arrows,
+  or FLOW for both): breaking dissipation D = gH³/(4hT) pushes the water
+  along the rays, the wave mass flux is returned by a rigid-lid projection
+  (div(hU + Qw) = 0), quadratic friction (rough reef > sand). Shows the
+  undertow (offshore near the bed, shoreward at the surface), longshore
+  currents under oblique swell and rip currents in channels. In the side
+  cut a vertical profile of arrows is drawn on the cut plane.
 - Terrains: gentle beach, sandbar with rip, reef A-frame, point, slab,
   shorebreak. Slow-mo, swell height/period/direction, sets.
 - Verification: `tests/studio.test.ts` (breaker type and peel follow the
-  bathymetry, mirror symmetry, determinism, real overhang in the mesh).
+  bathymetry, mirror symmetry, determinism, real overhang in the mesh,
+  undertow / rip / longshore current directions).
 
 ## Controls
 

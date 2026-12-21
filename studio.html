@@ -31,6 +31,13 @@
       #readout b { color: #ffd166; font-weight: 600; }
       .ro-title { color: #8fd8ff; font-weight: 700; letter-spacing: 0.5px; margin-bottom: 2px; }
       .dim { color: #7fa9bd; }
+      .grp { color: #8fd8ff; margin: 8px 0 0; font-size: 11px; letter-spacing: 0.5px; text-transform: uppercase; }
+      #section { position: fixed; right: 8px; top: 48px; width: min(600px, calc(100vw - 16px)); height: 200px;
+        border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 8px; display: none; }
+      #flow-legend { position: fixed; left: 50%; transform: translateX(-50%); bottom: 8px; display: none;
+        background: rgba(4, 24, 43, 0.78); border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 6px; padding: 4px 8px;
+        color: #cfe9f7; white-space: nowrap; font-size: 11px; }
+      body.has-section #fps { display: none; }
       #fps { position: fixed; right: 10px; top: 50px; color: #cfe9f7; background: rgba(4, 24, 43, 0.5); padding: 3px 6px; border-radius: 4px; }
       @media (max-width: 820px) {
         body { font-size: 11px; }
@@ -38,6 +45,8 @@
         #readout { bottom: auto; top: 88px; line-height: 1.45; padding: 7px 9px; }
         .panel { max-height: 52vh; overflow: auto; }
         #fps { display: none; }
+        #section { top: auto; bottom: 8px; height: 150px; }
+        #flow-legend { bottom: 166px; font-size: 10px; }
         .row { grid-template-columns: 74px 1fr 50px; }
       }
     </style>
@@ -50,6 +59,8 @@
       <button data-view="front" type="button">FRONT</button>
       <button data-view="top" type="button">TOP</button>
       <button data-view="lineup" type="button">LINEUP</button>
+      <button data-toggle="section" type="button">SECTION</button>
+      <button data-toggle="flow" type="button">FLOW</button>
       <button id="btn-play" type="button">❚❚</button>
       <button id="btn-panel" type="button">☰</button>
     </div>
@@ -63,17 +74,31 @@
       <div class="row"><label for="rng-dir">Direction</label><input id="rng-dir" type="range" min="-30" max="30" step="1" /><b id="rng-dir-v"></b></div>
       <div class="row"><label for="rng-speed">Slow-mo</label><input id="rng-speed" type="range" min="0.1" max="1.5" step="0.05" /><b id="rng-speed-v"></b></div>
       <div class="row"><label for="rng-cut">Cut slice</label><input id="rng-cut" type="range" min="0" max="127" step="1" /><button id="btn-cut" type="button">CUT</button></div>
+      <div class="grp">seabed</div>
       <div class="btns">
-        <button id="btn-contours" type="button">depth contours</button>
+        <button id="btn-contours" type="button">contours</button>
+        <button data-toggle="depthcolor" type="button">depth colours</button>
+        <button data-toggle="xray" type="button">see-through water</button>
+        <button data-toggle="section" type="button">section panel</button>
+      </div>
+      <div class="grp">flow (wave-driven currents)</div>
+      <div class="btns">
+        <button data-toggle="flow-surface" type="button">surface</button>
+        <button data-toggle="flow-bottom" type="button">near bed</button>
+      </div>
+      <div class="grp">waves</div>
+      <div class="btns">
         <button id="btn-sets" type="button">sets</button>
         <button id="btn-break" type="button">break map</button>
         <button id="btn-clear-map" type="button">clear</button>
       </div>
       <div class="note" style="margin-top: 8px">
-        drag = orbit · right-drag / shift-drag = pan · wheel / pinch = zoom.<br />
+        drag = orbit · right-drag / shift-drag = pan · wheel / pinch = zoom · tap = pick section.<br />
         Seabed tint = break zone (yellow = spilling, red = plunging). Lines = depth every 1 m.
       </div>
     </section>
+    <canvas id="section"></canvas>
+    <div id="flow-legend"></div>
     <div id="readout"><span class="dim">waiting for the first wave to break…</span></div>
     <script>if (window.innerWidth <= 820) document.body.classList.add('panel-hidden');</script>
     <script type="module" src="/src/lab/studio/main.ts"></script>
