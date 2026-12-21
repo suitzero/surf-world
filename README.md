@@ -24,6 +24,34 @@ several working domains — not the other way around.
   along the crest the break point sweeps alongshore: peeling.
 - Swell arrives in sets (slow amplitude envelope).
 
+## Wave Studio (studio.html) — how each seabed breaks a wave
+
+`/studio.html` is a 3D (WebGL2, no dependencies) bench for *reading* how a
+wave breaks over a given bottom. It replaces the "simulate the free surface
+and look at it" approach of Wave Lab / Particle Tank with: simulate only what
+the bathymetry decides, and draw the shape with a proper breaking-wave model.
+
+- **Crest-line model** (`src/lab/studio/waves.ts`): each wave is a crest
+  x = xc(z) on 128 alongshore slices. It moves normal to itself at the linear
+  phase speed (refraction), carries energy flux H²·cg·cosθ along its rays
+  (shoaling + focusing), breaks at H ≥ γd (γ grows with bed slope) or next to a
+  breaking neighbour (this is the **peel**). The Iribarren number at onset sets
+  the **breaker type** as a continuum (spilling → plunging → hollow barrel).
+  After the lip lands it is a bore; if the water deepens again it reforms.
+- **Shape** (`profile.ts`): the front is a curve morphed through keyframes
+  SWELL → STEEP → PITCH → BARREL → LAND → BORE, blended with a spilling set by
+  hollowness, so the lip really overhangs and the tube is empty air.
+- **Views**: LINEUP follows the curling section from the channel, SIDE cuts the
+  water at one slice (stencil-filled cross-section, waves travel left→right),
+  FRONT looks from the inside, TOP shows the bathymetry (1 m contours) and the
+  accumulated **break map** (yellow = spilling, red = plunging).
+- **Readout**: break depth, Hb, H/d, ξ, breaker type, and peel speed / peel
+  angle per direction (atan(c / v_peel); ~0° = closeout).
+- Terrains: gentle beach, sandbar with rip, reef A-frame, point, slab,
+  shorebreak. Slow-mo, swell height/period/direction, sets.
+- Verification: `tests/studio.test.ts` (breaker type and peel follow the
+  bathymetry, mirror symmetry, determinism, real overhang in the mesh).
+
 ## Controls
 
 - Paddle: WASD / arrow keys, or drag on the ocean (touch or mouse).

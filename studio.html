@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <meta name="theme-color" content="#072a40" />
+    <title>SURFWORLD — WAVE STUDIO</title>
+    <style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0a2236; color: #e6f6ff;
+        font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+      #cv { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
+      .top { position: fixed; top: 8px; left: 8px; right: 8px; display: flex; gap: 6px; flex-wrap: wrap;
+        align-items: center; pointer-events: none; }
+      .top > * { pointer-events: auto; }
+      .brand { font-weight: 700; letter-spacing: 1px; background: rgba(4, 24, 43, 0.7); padding: 6px 10px; border-radius: 6px; }
+      button { background: rgba(4, 24, 43, 0.72); color: #dff3ff; border: 1px solid rgba(143, 216, 255, 0.35);
+        padding: 6px 10px; font: inherit; border-radius: 6px; cursor: pointer; }
+      button.active { background: #2a7ea6; border-color: #8fd8ff; }
+      .panel { position: fixed; left: 8px; bottom: 8px; width: min(380px, calc(100vw - 16px)); background: rgba(4, 24, 43, 0.78);
+        border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 8px; padding: 10px 12px; backdrop-filter: blur(6px); }
+      body.panel-hidden .panel { display: none; }
+      .row { display: grid; grid-template-columns: 92px 1fr 58px; align-items: center; gap: 6px; margin: 4px 0; }
+      .row b { color: #ffd166; font-weight: 600; text-align: right; }
+      select { width: 100%; background: #06263d; color: #e6f6ff; border: 1px solid #2a7ea6; padding: 4px; font: inherit; }
+      input[type='range'] { width: 100%; accent-color: #46b3e6; }
+      .note { color: #9fd3ea; margin: 2px 0 8px; line-height: 1.45; }
+      .btns { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+      #readout { position: fixed; right: 8px; bottom: 8px; width: min(380px, calc(100vw - 16px)); background: rgba(4, 24, 43, 0.78);
+        border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 8px; padding: 10px 12px; line-height: 1.6; }
+      #readout b { color: #ffd166; font-weight: 600; }
+      .ro-title { color: #8fd8ff; font-weight: 700; letter-spacing: 0.5px; margin-bottom: 2px; }
+      .dim { color: #7fa9bd; }
+      #fps { position: fixed; right: 10px; top: 50px; color: #cfe9f7; background: rgba(4, 24, 43, 0.5); padding: 3px 6px; border-radius: 4px; }
+      @media (max-width: 820px) {
+        body { font-size: 11px; }
+        button { padding: 6px 8px; }
+        #readout { bottom: auto; top: 88px; line-height: 1.45; padding: 7px 9px; }
+        .panel { max-height: 52vh; overflow: auto; }
+        #fps { display: none; }
+        .row { grid-template-columns: 74px 1fr 50px; }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="cv"></canvas>
+    <div class="top">
+      <span class="brand">🌊 WAVE STUDIO</span>
+      <button data-view="side" type="button">SIDE (cut)</button>
+      <button data-view="front" type="button">FRONT</button>
+      <button data-view="top" type="button">TOP</button>
+      <button data-view="lineup" type="button">LINEUP</button>
+      <button id="btn-play" type="button">❚❚</button>
+      <button id="btn-panel" type="button">☰</button>
+    </div>
+    <div id="fps">–</div>
+
+    <section class="panel" aria-label="Wave Studio controls">
+      <div class="row"><span>Terrain</span><select id="sel-preset" style="grid-column: span 2"></select></div>
+      <div class="note" id="preset-note"></div>
+      <div class="row"><label for="rng-height">Swell H</label><input id="rng-height" type="range" min="0.5" max="4" step="0.1" /><b id="rng-height-v"></b></div>
+      <div class="row"><label for="rng-period">Period</label><input id="rng-period" type="range" min="6" max="18" step="1" /><b id="rng-period-v"></b></div>
+      <div class="row"><label for="rng-dir">Direction</label><input id="rng-dir" type="range" min="-30" max="30" step="1" /><b id="rng-dir-v"></b></div>
+      <div class="row"><label for="rng-speed">Slow-mo</label><input id="rng-speed" type="range" min="0.1" max="1.5" step="0.05" /><b id="rng-speed-v"></b></div>
+      <div class="row"><label for="rng-cut">Cut slice</label><input id="rng-cut" type="range" min="0" max="127" step="1" /><button id="btn-cut" type="button">CUT</button></div>
+      <div class="btns">
+        <button id="btn-contours" type="button">depth contours</button>
+        <button id="btn-sets" type="button">sets</button>
+        <button id="btn-break" type="button">break map</button>
+        <button id="btn-clear-map" type="button">clear</button>
+      </div>
+      <div class="note" style="margin-top: 8px">
+        drag = orbit · right-drag / shift-drag = pan · wheel / pinch = zoom.<br />
+        Seabed tint = break zone (yellow = spilling, red = plunging). Lines = depth every 1 m.
+      </div>
+    </section>
+    <div id="readout"><span class="dim">waiting for the first wave to break…</span></div>
+    <script>if (window.innerWidth <= 820) document.body.classList.add('panel-hidden');</script>
+    <script type="module" src="/src/lab/studio/main.ts"></script>
+  </body>
+</html>

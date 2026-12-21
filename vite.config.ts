@@ -10,6 +10,7 @@ export default defineConfig({
         main: 'index.html',
         wavelab: 'wavelab.html',
         tank: 'tank.html',
+        studio: 'studio.html',
       },
     },
   },
