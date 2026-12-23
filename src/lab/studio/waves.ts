@@ -23,10 +23,15 @@
  *    water deepens again (inside a sandbar) the whitewater dies and the
  *    wave REFORMS as a smaller swell that can break again on the shore.
  *
- *  - Jetty: slices whose crest runs onto the rocks end there. Energy that
- *    travels toward the wall cannot pass, so it stacks up on the exposed
- *    side (the wedge) while the lee side is starved (the shadow); a
- *    diffusion term D ~ 0.05 c L stands in for diffraction and spreads both.
+ *  - Jetty: slices whose crest runs onto the rocks end there and the lee
+ *    side is starved (the shadow); a diffusion term D ~ 0.05 c L stands in
+ *    for diffraction.
+ *  - Reflection: energy that reaches the wall leaves the incident wave and
+ *    K^2 of it feeds a second crest line, tied to the incident crest at the
+ *    wall and travelling away from it (mirror angle). It is an ordinary wave
+ *    after that (refracts, shoals, breaks). Where it crosses an incoming
+ *    crest the heights add (`boost`), so the peak breaks earlier and bigger:
+ *    the wedge.
  *  - Pier: open piles, waves pass; a small energy loss under the deck.
  *
  * Fully deterministic for (params, seed).
@@ -86,6 +91,19 @@ export interface Wave {
   onsetXi: Float64Array;
   justLanded: Uint8Array; // set for one step when st crosses 2
   summarized: boolean;
+  /** Bounced off a structure (drawn as a hump, left out of the readout). */
+  reflected: boolean;
+  /** Extra height where reflected waves cross this crest (m). */
+  boost: Float64Array;
+  /** Reflected waves fed by this one at the wall, per side (-z, +z). */
+  echo: [Wave | null, Wave | null];
+}
+
+/** Cross-shore shape of a reflected hump: 1 at its crest. */
+export function pulse(dx: number, L: number): number {
+  const w = Math.min(9, Math.max(3, 0.09 * L));
+  const s = 1 / Math.cosh(Math.max(-20, Math.min(20, dx / w)));
+  return s * s;
 }
 
 export const SLICE_DZ = LZ / NS;
@@ -158,6 +176,8 @@ export class WaveModel {
   readonly splashes: number[] = [];
   /** 1 on slices whose bed is the jetty mound (left out of the break readout). */
   readonly onRocks = new Uint8Array(NS);
+  /** Open-water slice next to the wall, on the -z and +z side. */
+  private wallSlice: [number, number] = [-1, -1];
   private pilesAt: number[][] = Array.from({ length: NS }, () => []);
   private tmp = new Float64Array(NS);
   private tmp2 = new Float64Array(NS + 1);
@@ -172,6 +192,7 @@ export class WaveModel {
     const st = bathy.structure;
     if (st) {
       for (let j = 0; j < NS; j++) if (Math.abs(sliceZ(j) - st.z) < st.footprint) this.onRocks[j] = 1;
+      if (st.footprint > 0) this.wallSlice = [this.onRocks.indexOf(1) - 1, this.onRocks.lastIndexOf(1) + 1];
       for (const p of st.piles) this.pilesAt[Math.min(NS - 1, Math.floor(p.z / SLICE_DZ))].push(p.x);
     }
   }
@@ -198,17 +219,10 @@ export class WaveModel {
     return 0.5;
   }
 
-  private spawn(): void {
-    if (this.waves.filter((w) => w.alive).length >= MAX_WAVES) return;
-    const n = this.waveCount++;
-    const jitter = 1 + 0.12 * (this.rng.next() - 0.5);
-    const H0 = this.swell.heightM * this.setEnvelope(n) * jitter;
-    const th = (this.swell.directionDeg * Math.PI) / 180;
-    const tanT = Math.tan(th);
-    const w = this.omega();
+  private blank(id: number): Wave {
     const mk = () => new Float64Array(NS);
-    const wave: Wave = {
-      id: n,
+    return {
+      id,
       alive: true,
       xc: mk(),
       A: mk(),
@@ -227,7 +241,21 @@ export class WaveModel {
       onsetXi: mk().fill(NaN),
       justLanded: new Uint8Array(NS),
       summarized: false,
+      reflected: false,
+      boost: mk(),
+      echo: [null, null],
     };
+  }
+
+  private spawn(): void {
+    if (this.waves.filter((w) => w.alive && !w.reflected).length >= MAX_WAVES) return;
+    const n = this.waveCount++;
+    const jitter = 1 + 0.12 * (this.rng.next() - 0.5);
+    const H0 = this.swell.heightM * this.setEnvelope(n) * jitter;
+    const th = (this.swell.directionDeg * Math.PI) / 180;
+    const tanT = Math.tan(th);
+    const w = this.omega();
+    const wave = this.blank(n);
     const x0 = -30 - Math.abs(tanT) * LZ * 0.5;
     for (let j = 0; j < NS; j++) {
       wave.xc[j] = x0 + (sliceZ(j) - LZ / 2) * tanT;
@@ -253,6 +281,10 @@ export class WaveModel {
       if (!wave.alive) continue;
       this.stepWave(wave, dt, w, L0);
     }
+    if (this.bathy.structure?.reflect) {
+      for (const wave of [...this.waves]) if (wave.alive && !wave.reflected) this.reflect(wave, dt, w, L0);
+      this.addBoost(dt);
+    }
     // Retire finished waves and summarize broken ones.
     for (const wave of this.waves) {
       if (!wave.alive) continue;
@@ -277,7 +309,79 @@ export class WaveModel {
         }
       }
     }
-    while (this.waves.length && !this.waves[0].alive) this.waves.shift();
+    for (let i = this.waves.length - 1; i >= 0; i--) if (!this.waves[i].alive) this.waves.splice(i, 1);
+  }
+
+  /** Feed the reflected crest from the energy this wave brings to the wall. */
+  private reflect(wave: Wave, dt: number, w: number, L0: number): void {
+    const st = this.bathy.structure!;
+    const { a, b, tan } = st.reflect!;
+    for (const side of [0, 1] as const) {
+      const out = side ? 1 : -1; // away from the wall
+      const j0 = this.wallSlice[side];
+      if (j0 < 1 || j0 > NS - 2 || wave.dead[j0]) continue;
+      const x = wave.xc[j0];
+      if (x < st.tipX || x > st.endX) continue;
+      // One-sided slope on the open-water side (the wall slices lag behind).
+      const s = (wave.xc[j0 + 3 * out] - wave.xc[j0]) / (3 * SLICE_DZ); // > 0: leaning into the wall
+      if (!(s > 0.02) || wave.dead[j0 + 3 * out]) continue;
+      const sec = Math.sqrt(1 + s * s);
+      let echo = wave.echo[side];
+      if (!echo) {
+        echo = wave.echo[side] = this.blank(wave.id);
+        echo.reflected = true;
+        echo.summarized = true;
+        for (let j = 0; j < NS; j++) {
+          const e = (j - j0) * out;
+          if (e < 0) echo.dead[j] = 1;
+          else echo.xc[j] = x - s * e * SLICE_DZ;
+        }
+        this.waves.push(echo);
+      }
+      if (echo.dead[j0]) continue;
+      const H = wave.H[j0];
+      const cg = this.groupSpeed(w, -this.table.bed(j0, x));
+      const broken = wave.st[j0] >= 1;
+      const A = broken ? (H * H * cg) / sec : wave.A[j0];
+      const flux = ((wave.c[j0] * s) / sec) * A;
+      const xi = tan / Math.sqrt(Math.max(H, 0.1) / L0);
+      const K = ((a * xi * xi) / (xi * xi + b)) * (broken ? 0.6 : 1);
+      const k = dt / SLICE_DZ;
+      if (!broken) wave.A[j0] = Math.max(0, A - k * flux);
+      if (echo.st[j0] < 1) echo.A[j0] += k * K * K * flux;
+      echo.xc[j0] = x;
+      // Water thrown up along the wall as the crest runs past.
+      const beat = Math.floor(this.t / 0.12);
+      if (beat !== Math.floor((this.t - dt) / 0.12) && H > 0.5) this.splash(x, sliceZ(j0 - out), H * Math.min(0.7, 0.25 + s));
+    }
+  }
+
+  /** Heights add where a reflected crest crosses an incoming one. */
+  private addBoost(dt: number): void {
+    for (const wave of this.waves) {
+      if (!wave.alive || wave.reflected) continue;
+      wave.boost.fill(0);
+      for (const e of this.waves) {
+        if (!e.alive || !e.reflected) continue;
+        for (let j = 0; j < NS; j++) {
+          if (wave.dead[j] || e.dead[j] || e.H[j] < 0.02) continue;
+          const p = pulse(wave.xc[j] - e.xc[j], e.Lloc[j]);
+          if (p < 0.01) continue;
+          wave.boost[j] += e.H[j] * p;
+          // The combined crest breaks: the reflected wave loses its share too.
+          if (wave.st[j] >= 1.5) {
+            e.A[j] *= 1 - Math.min(1, 1.2 * p * dt);
+            if (e.st[j] >= 1) e.H[j] *= 1 - Math.min(1, 0.6 * p * dt);
+          }
+        }
+      }
+    }
+  }
+
+  private groupSpeed(w: number, d: number): number {
+    const k = waveNumber(w, d);
+    const kd = k * Math.max(d, 0.02);
+    return (w / k) * 0.5 * (1 + (2 * kd) / Math.sinh(Math.min(2 * kd, 40)));
   }
 
   private stepWave(wave: Wave, dt: number, w: number, L0: number): void {
@@ -312,7 +416,9 @@ export class WaveModel {
         H[j] = Math.sqrt(Math.max(0, A[j]) / (cg / sec));
         const xi = tanB / Math.sqrt(Math.max(H[j], 0.05) / L0);
         hol[j] = smoothstep(0.3, 1.1, xi);
-        const ratio = H[j] / (gamma * d);
+        if (wave.reflected) hol[j] = 0;
+        const Hc = H[j] + wave.boost[j]; // height incl. crossing reflected waves
+        const ratio = Hc / (gamma * d);
         wave.q[j] = smoothstep(0.5, 1.0, ratio);
         const nb = Math.max(j > 0 ? st[j - 1] : 0, j < NS - 1 ? st[j + 1] : 0);
         if (H[j] > 0.12 && (ratio >= 1 || (nb >= 1.15 && ratio >= 0.93))) {
@@ -320,9 +426,9 @@ export class WaveModel {
           wave.onsetT[j] = this.t;
           wave.onsetX[j] = x;
           wave.onsetD[j] = d;
-          wave.onsetH[j] = H[j];
+          wave.onsetH[j] = Hc;
           wave.onsetXi[j] = xi;
-          this.onsets.push(x, sliceZ(j), hol[j]);
+          if (!wave.reflected) this.onsets.push(x, sliceZ(j), hol[j]);
         }
       } else if (st[j] < 2.6) {
         const h = hol[j];
@@ -382,7 +488,7 @@ export class WaveModel {
         flux[j] = frozen(e) ? 0 : vzAt(e) * A[e];
         continue;
       }
-      if (frozen(a) || frozen(b)) {
+      if (frozen(a) || frozen(b) || (this.wallSlice[0] >= 0 && this.onRocks[a] !== this.onRocks[b] && structure!.tipX < Math.max(xc[a], xc[b]))) {
         flux[j] = 0;
         continue;
       }
@@ -417,7 +523,7 @@ export class WaveModel {
   liveSummary(): WaveSummary | null {
     for (let w = this.waves.length - 1; w >= 0; w--) {
       const wave = this.waves[w];
-      if (!wave.alive) continue;
+      if (!wave.alive || wave.reflected) continue;
       for (let j = 0; j < NS; j++) if (!Number.isNaN(wave.onsetT[j]) && !this.onRocks[j]) return this.summarize(wave);
     }
     return null;
@@ -431,7 +537,7 @@ export class WaveModel {
   activeCurl(): { x: number; z: number; H: number; dir: number; slope: number } | null {
     for (let w = this.waves.length - 1; w >= 0; w--) {
       const wave = this.waves[w];
-      if (!wave.alive) continue;
+      if (!wave.alive || wave.reflected) continue;
       let first = Infinity;
       let peak = -1;
       for (let j = 0; j < NS; j++) {
@@ -442,12 +548,14 @@ export class WaveModel {
         }
       }
       if (peak < 0) continue;
+      if (this.bathy.structure?.reflect) peak = this.highestOnset(wave);
       let best = -1;
       let bestScore = -Infinity;
       for (let j = 0; j < NS; j++) {
         const st = wave.st[j];
         if (wave.dead[j] || this.onRocks[j] || st < 1.3 || st > 2.0) continue;
-        const score = Math.abs(j - peak) + wave.H[j] * 2 + (j > peak ? 0.5 : 0);
+        const far = Math.abs(j - peak) * (this.bathy.structure?.reflect ? -1 : 1); // a wedge is best at its peak
+        const score = far + (wave.H[j] + wave.boost[j]) * 2 + (j > peak ? 0.5 : 0);
         if (score > bestScore) {
           bestScore = score;
           best = j;
@@ -457,9 +565,24 @@ export class WaveModel {
       const jl = Math.max(0, best - 3);
       const jr = Math.min(NS - 1, best + 3);
       const slope = (wave.xc[jr] - wave.xc[jl]) / ((jr - jl) * SLICE_DZ);
-      return { x: wave.xc[best], z: sliceZ(best), H: wave.H[best], dir: best >= peak ? 1 : -1, slope };
+      // Beside a wall look from the open side, never from behind the wall.
+      const st = this.bathy.structure;
+      const dir = st?.reflect ? (sliceZ(best) > st.z ? 1 : -1) : best >= peak ? 1 : -1;
+      return { x: wave.xc[best], z: sliceZ(best), H: wave.H[best] + wave.boost[best], dir, slope };
     }
     return null;
+  }
+
+  /** The wedge: beside a reflecting wall the peak is where the wave broke biggest. */
+  private highestOnset(wave: Wave): number {
+    let best = 0;
+    let H = -1;
+    for (let j = 0; j < NS; j++)
+      if (!this.onRocks[j] && wave.onsetH[j] > H) {
+        H = wave.onsetH[j];
+        best = j;
+      }
+    return best;
   }
 
   private summarize(wave: Wave): WaveSummary {
@@ -484,6 +607,8 @@ export class WaveModel {
         peak = j;
       }
     }
+    const wedge = !!this.bathy.structure?.reflect;
+    if (wedge) peak = this.highestOnset(wave);
     // Peel: local rate of the break point along the crest, measured over a
     // 7-slice window everywhere the crest broke (so several peaks on one
     // wave are each measured), then the median per direction. Angle uses
@@ -495,6 +620,7 @@ export class WaveModel {
       const ta = wave.onsetT[j - W];
       const tb = wave.onsetT[j + W];
       if (Number.isNaN(ta) || Number.isNaN(tb) || Number.isNaN(wave.onsetT[j])) continue;
+      if (wedge && Math.abs(j - peak) > 24) continue; // the ride off the peak only
       if (this.onRocks[j - W] || this.onRocks[j] || this.onRocks[j + W]) continue;
       const dT = tb - ta;
       const v = Math.abs(dT) < 1e-9 ? Infinity : (2 * W * SLICE_DZ) / Math.abs(dT);

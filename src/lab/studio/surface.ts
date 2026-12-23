@@ -13,7 +13,7 @@
 import { LX, LZ } from './bathy.ts';
 import { FRONT_END_X, N_CTRL, backShape, evalFront, frontControls, lipWeight } from './profile.ts';
 import type { Wave, WaveModel } from './waves.ts';
-import { NS, SLICE_DZ, sliceZ } from './waves.ts';
+import { NS, SLICE_DZ, pulse, sliceZ } from './waves.ts';
 
 export const U0 = -10;
 export const DU = 0.34;
@@ -89,8 +89,9 @@ export class SurfaceBuilder {
   }
 
   private geom(wave: Wave, j: number): WaveGeom | null {
-    if (wave.dead[j]) return null;
-    const H = wave.H[j];
+    if (wave.dead[j] || wave.reflected) return null;
+    // A bore has already spent most of the added height.
+    const H = wave.H[j] + wave.boost[j] * (wave.st[j] < 2 ? 1 : Math.max(0.35, 1 - 1.1 * (wave.st[j] - 2)));
     if (H < 0.02) return null;
     const st = wave.st[j];
     const hol = wave.hol[j];
@@ -238,6 +239,24 @@ export class SurfaceBuilder {
             spray.emit(g.xc + g.Lf * 0.45, g.H * 0.55, z + (this.rand() - 0.5) * SLICE_DZ, c * 0.8, 0.8 + 1.5 * this.rand() * Math.sqrt(g.H), (this.rand() - 0.5), 1);
           }
         }
+      }
+      // Reflected waves: humps riding on whatever is there. Where one sits on
+      // an incoming crest its height is already in that crest (boost).
+      for (const w of model.waves) {
+        if (!w.alive || !w.reflected || w.dead[j] || w.H[j] < 0.02) continue;
+        let own = 1;
+        for (const g of geoms) own = Math.min(own, 1 - pulse(g.xc - w.xc[j], w.Lloc[j]));
+        const foam = w.st[j] >= 1.2 ? w.foam[j] : 0;
+        const i0 = Math.max(0, Math.floor((w.xc[j] - 32 - U0) / DU));
+        const i1 = Math.min(NU - 1, Math.ceil((w.xc[j] + 32 - U0) / DU));
+        for (let i = i0; i <= i1; i++) {
+          const o = base + i * STRIDE;
+          const p = pulse(d[o] - w.xc[j], w.Lloc[j]) * own;
+          d[o + 1] += w.H[j] * p;
+          const f = foam * smoothstep(0.5, 0.9, p);
+          if (f > d[o + 6]) d[o + 6] = f;
+        }
+        if (foam > 0.2) foamF.deposit(j, w.xc[j] - 2, w.xc[j] + 1, 0.6 * foam);
       }
       // Taper waves to flat water at the alongshore ends of the domain so
       // there is no visible wall where the simulated strip stops.

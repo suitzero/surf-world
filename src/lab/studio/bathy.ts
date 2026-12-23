@@ -11,7 +11,7 @@
 export const LX = 260; // cross-shore extent (m)
 export const LZ = 200; // alongshore extent (m)
 
-export type StudioPreset = 'beach' | 'sandbar' | 'reef' | 'point' | 'slab' | 'shorebreak' | 'jetty' | 'pier';
+export type StudioPreset = 'beach' | 'sandbar' | 'reef' | 'point' | 'slab' | 'shorebreak' | 'jetty' | 'wedge' | 'pier';
 
 /** dir = swell direction (deg) that shows the spot best; 0 when omitted. */
 export const PRESETS: { id: StudioPreset; label: string; note: string; dir?: number }[] = [
@@ -24,8 +24,14 @@ export const PRESETS: { id: StudioPreset; label: string; note: string; dir?: num
   {
     id: 'jetty',
     label: 'Jetty (rock groyne)',
-    note: 'angled swell stacks up against the exposed side (wedge) and peels away from the rocks; the other side is sheltered; a rip runs out along the wall',
+    note: 'angled swell breaks on the bank beside the rocks and partly bounces off them; the other side is sheltered; a rip runs out along the wall',
     dir: 14,
+  },
+  {
+    id: 'wedge',
+    label: 'Wedge (reflecting wall)',
+    note: 'angled swell bounces off a smooth wall; where the bounced wave crosses the incoming one they add up into a peak that jacks up beside the wall and dumps on a steep beach',
+    dir: 30,
   },
   {
     id: 'pier',
@@ -43,6 +49,11 @@ export interface Structure {
   z: number;
   /** Alongshore half-width (m) where the bed belongs to the structure (0 = open piles). */
   footprint: number;
+  /**
+   * How much wave height bounces off: K = a xi^2 / (xi^2 + b), Seelig (1983),
+   * with xi the Iribarren number of the structure's own slope.
+   */
+  reflect?: { a: number; b: number; tan: number };
   /** Pile positions (pier only). */
   piles: { x: number; z: number }[];
 }
@@ -192,7 +203,18 @@ export function makeBathymetry(preset: StudioPreset, depth0 = 10): Bathymetry {
       };
       bed = (x, z) => Math.max(sand(x, z), crestY - out(x, z) / slope);
       rock = (x, z) => (crestY - out(x, z) / slope > sand(x, z) ? 1 : 0);
-      structure = { kind: 'jetty', tipX, endX: shoreX, z: zJ, footprint: 13, piles: [] };
+      structure = { kind: 'jetty', tipX, endX: shoreX, z: zJ, footprint: 13, reflect: { a: 0.6, b: 6.6, tan: 1 / slope }, piles: [] };
+      break;
+    }
+    case 'wedge': {
+      // Near-vertical wall, deep water beside it, then a steep beach.
+      const zJ = 40;
+      const tipX = 125;
+      const out = (x: number, z: number) => Math.max(0, Math.hypot(Math.max(0, tipX - x, 0.6 * (x - shoreX)), z - zJ) - 3);
+      const sand = (x: number) => Math.max(-D + (D - 3.6) * Math.min(1, x / 195), -(shoreX - x) / 11);
+      bed = (x, z) => Math.max(sand(x), 3 - out(x, z) * 5);
+      rock = (x, z) => (3 - out(x, z) * 5 > sand(x) ? 1 : 0);
+      structure = { kind: 'jetty', tipX, endX: shoreX, z: zJ, footprint: 5, reflect: { a: 1, b: 5.5, tan: 5 }, piles: [] };
       break;
     }
     case 'pier': {

@@ -35,6 +35,11 @@
  * (m) Pier: waves pass (no dead slice at the tip); the banks beside it break
  *     further out than the scoured channel under the deck (> 20 m), and the
  *     flow under the deck is offshore (< -0.2 m/s).
+ * (n) Wedge (smooth wall, 30 deg swell): the reflected crest leaves the wall
+ *     (its energy reaches 60 m away) and never exceeds the incoming height;
+ *     beside the wall the crossing is > 1.4x the incoming wave and breaks
+ *     > 20 m further out than the open beach; the rubble jetty reflects less
+ *     than the wall; the reflection-free side has no reflected wave.
  */
 import { describe, expect, it } from 'vitest';
 import { makeBathymetry } from '../src/lab/studio/bathy.ts';
@@ -336,5 +341,40 @@ describe('Wave Studio structures', () => {
     console.log(`[studio m] break x under ${under.toFixed(0)} beside ${beside.toFixed(0)} m, flow under deck ${u.toFixed(2)} m/s`);
     expect(under - beside).toBeGreaterThan(20);
     expect(u).toBeLessThan(-0.2);
+  });
+
+  it('(n) wedge: the bounced wave adds to the incoming one beside the wall', () => {
+    const probe = (preset: StudioPreset, dir: number) => {
+      const m = new WaveModel(makeBathymetry(preset), { heightM: 1.8, periodS: 12, directionDeg: dir, sets: false }, 7);
+      const refl = new Float64Array(NS);
+      const inc = new Float64Array(NS);
+      const sum = new Float64Array(NS);
+      for (let t = 0; t < 75; t += 1 / 60) {
+        m.step(1 / 60);
+        if (t < 45) continue;
+        for (const w of m.waves)
+          for (let j = 0; j < NS; j++) {
+            if (w.dead[j] || m.onRocks[j] || w.st[j] >= 1 || w.xc[j] < 160 || w.xc[j] > 200) continue;
+            if (w.reflected) refl[j] = Math.max(refl[j], w.H[j]);
+            else {
+              inc[j] = Math.max(inc[j], w.H[j]);
+              sum[j] = Math.max(sum[j], w.H[j] + w.boost[j]);
+            }
+          }
+      }
+      return { m, refl, inc, sum };
+    };
+    const at = (z: number) => Math.floor(z / SLICE_DZ);
+    const w = probe('wedge', 30);
+    const jet = probe('jetty', 14);
+    const gain = w.sum[at(47)] / w.inc[at(130)];
+    const early = breakAt(w.m, 130) - breakAt(w.m, 47);
+    console.log(`[studio n] at wall x${gain.toFixed(2)}, breaks ${early.toFixed(0)} m earlier; reflected ${w.refl[at(47)].toFixed(2)} m at the wall, ${w.refl[at(100)].toFixed(2)} m 60 m away; jetty ${jet.refl[at(85)].toFixed(2)}`);
+    expect(gain).toBeGreaterThan(1.4);
+    expect(early).toBeGreaterThan(20);
+    expect(w.refl[at(100)]).toBeGreaterThan(0.4);
+    expect(Math.max(...w.refl)).toBeLessThan(Math.max(...w.inc));
+    expect(jet.refl[at(85)] / jet.inc[at(85)]).toBeLessThan(w.refl[at(47)] / w.inc[at(47)]);
+    expect(Math.max(...w.refl.slice(0, at(30)))).toBeLessThan(0.05);
   });
 });

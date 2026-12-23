@@ -954,6 +954,12 @@ function structureMesh(b: Bathymetry): number[] {
     }
     return out;
   }
+  if (st.footprint < 8) {
+    // Smooth wall: cast blocks end to end.
+    for (let x = st.tipX - 1; x < st.endX + 6; x += 6) box([x + 2.9, -2.2, st.z], [2.95, 5.6, 4.3], 3);
+    box([(st.tipX + st.endX) / 2 + 2, 3.55, st.z], [(st.endX - st.tipX) / 2 + 3, 0.18, 3.2], 3);
+    return out;
+  }
   let seed = 11;
   const rnd = () => {
     seed = (seed * 1103515245 + 12345) % 2147483648;

@@ -170,8 +170,9 @@ export class OverlayBuilder {
   private faceArrows(surface: SurfaceBuilder, model: WaveModel, j: number, zPlane: number, scale: number): void {
     const v = [0, 0];
     for (const w of model.waves) {
-      if (w.dead[j] || w.H[j] < 0.4 || w.st[j] > 2.1 || (w.st[j] < 1 && w.q[j] < 0.35)) continue;
-      const gap = Math.max(0.55, 0.28 * w.H[j]);
+      if (w.dead[j] || w.reflected || w.H[j] < 0.4 || w.st[j] > 2.1 || (w.st[j] < 1 && w.q[j] < 0.35)) continue;
+      const H = w.H[j] + w.boost[j];
+      const gap = Math.max(0.55, 0.28 * H);
       let run = gap * 0.5;
       const i0 = Math.max(1, Math.ceil((w.xc[j] - U0) / DU));
       for (let i = i0; i < NU - 1 && i < i0 + 90; i++) {
@@ -184,12 +185,12 @@ export class OverlayBuilder {
         const l = Math.hypot(tx, ty);
         if (l < 1e-5) continue;
         run += l / 2;
-        if (run < gap || y < 0.04 * w.H[j]) continue;
+        if (run < gap || y < 0.04 * H) continue;
         run = 0;
-        faceVelocity(w.c[j], y / w.H[j], tx / l, ty / l, v);
+        faceVelocity(w.c[j], y / H, tx / l, ty / l, v);
         const sp = Math.hypot(v[0], v[1]);
         if (sp < 0.3) continue;
-        const L = Math.min(2.2, Math.max(0.5, sp * 0.3)) * Math.min(1.2, 0.5 + 0.25 * w.H[j]);
+        const L = Math.min(2.2, Math.max(0.5, sp * 0.3)) * Math.min(1.2, 0.5 + 0.25 * H);
         const u = [v[0] / sp, v[1] / sp, 0];
         this.arrow([x - u[0] * L * 0.5, y - u[1] * L * 0.5, zPlane + 0.05], u, [-u[1], u[0], 0], L, 0.15 * scale, faceColor(v), 1);
       }

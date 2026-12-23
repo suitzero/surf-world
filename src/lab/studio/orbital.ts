@@ -113,7 +113,7 @@ export class OrbitalField {
       dir[b] = 0;
       for (let q = 0; q < model.waves.length; q++) {
         const wv = model.waves[q];
-        if (wv.dead[j]) continue;
+        if (wv.dead[j] || wv.H[j] < 0.15) continue;
         const dist = Math.abs(wv.xc[j] - (b + X0));
         if (dist < best) {
           best = dist;

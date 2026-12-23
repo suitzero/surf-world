@@ -66,13 +66,17 @@ the bathymetry decides, and draw the shape with a proper breaking-wave model.
   face and is thrown shoreward with the lip; in the side cut arrows follow
   the face itself.
 - **Jetty / pier**: the jetty is part of the bed, so crests end on the rocks
-  (splash), oblique energy stacks up on the exposed side, the lee is
-  sheltered (diffusion stands in for diffraction) and a rip runs out along
-  the wall. Reflected waves are not modelled. The pier stands on open piles:
+  (splash), the lee is sheltered (diffusion stands in for diffraction)
+  and a rip runs out along the wall. The pier stands on open piles:
   waves pass, the banks beside it break first, the scoured channel under the
   deck drains as a rip.
+- **Reflection / wedge**: oblique energy reaching the wall feeds a second
+  crest line that leaves at the mirror angle (K = aξ²/(ξ²+b), Seelig 1983:
+  rubble ~0.5, smooth wall ~1). Heights add where it crosses an incoming
+  crest, so the peak jacks up beside the wall and breaks first; one wave
+  later it meets the next crest further along (shorter period = closer).
 - Terrains: gentle beach, sandbar with rip, reef A-frame, point, slab,
-  shorebreak, jetty, pier. Slow-mo, swell height/period/direction, sets.
+  shorebreak, jetty, wedge, pier. Slow-mo, swell height/period/direction, sets.
 - Verification: `tests/studio.test.ts` (breaker type and peel follow the
   bathymetry, mirror symmetry, determinism, real overhang in the mesh,
   undertow / rip / longshore current directions, flow around the crest,
