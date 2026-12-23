@@ -34,6 +34,16 @@
       .grp { color: #8fd8ff; margin: 8px 0 0; font-size: 11px; letter-spacing: 0.5px; text-transform: uppercase; }
       #section { position: fixed; right: 8px; top: 48px; width: min(600px, calc(100vw - 16px)); height: 200px;
         border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 8px; display: none; }
+      #code { overflow: hidden; position: fixed; left: 8px; top: 48px; bottom: 8px; width: min(520px, calc(100vw - 16px)); display: none;
+        flex-direction: column; background: rgba(4, 24, 43, 0.9); border: 1px solid rgba(143, 216, 255, 0.35);
+        border-radius: 8px; padding: 10px 12px; z-index: 2; }
+      body.code-open #code { display: flex; }
+      body.code-open .panel { display: none; }
+      #code a { color: #8fd8ff; }
+      #code-src { will-change: transform; flex: 1; min-height: 0; resize: none; background: #031625; color: #e6f6ff; border: 1px solid #2a7ea6;
+        border-radius: 6px; padding: 8px; font: inherit; line-height: 1.5; white-space: pre; overflow: auto; tab-size: 2; }
+      #code-msg { min-height: 1.5em; margin-top: 6px; color: #8fe0a8; }
+      #code-msg.bad { color: #ff9c8a; }
       #flow-legend { position: fixed; left: 50%; transform: translateX(-50%); bottom: 8px; display: none;
         background: rgba(4, 24, 43, 0.78); border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 6px; padding: 4px 8px;
         color: #cfe9f7; white-space: nowrap; font-size: 11px; }
@@ -45,12 +55,15 @@
         #readout { bottom: auto; top: 88px; line-height: 1.45; padding: 7px 9px; }
         .panel { max-height: 52vh; overflow: auto; }
         #fps { display: none; }
+        #code { top: auto; height: 55vh; }
+        body.code-open #section, body.code-open #readout { display: none; }
+        #code-src { font-size: 16px; line-height: 1.4; } /* below 16px iOS zooms in on focus */
         #section { top: auto; bottom: 8px; height: 150px; }
         #flow-legend { bottom: 166px; font-size: 10px; }
         .row { grid-template-columns: 74px 1fr 50px; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/studio-B0s25WGa.js"></script>
+    <script type="module" crossorigin src="./assets/studio-DMQtdISh.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/prng-MTJuWSAa.js">
   </head>
   <body>
@@ -63,13 +76,14 @@
       <button data-view="lineup" type="button">LINEUP</button>
       <button data-toggle="section" type="button">SECTION</button>
       <button data-toggle="flow" type="button">FLOW</button>
+      <button data-code type="button">CODE</button>
       <button id="btn-play" type="button">❚❚</button>
       <button id="btn-panel" type="button">☰</button>
     </div>
     <div id="fps">–</div>
 
     <section class="panel" aria-label="Wave Studio controls">
-      <div class="row"><span>Terrain</span><select id="sel-preset" style="grid-column: span 2"></select></div>
+      <div class="row"><span>Terrain</span><select id="sel-preset" ></select><button data-code type="button">CODE</button></div>
       <div class="note" id="preset-note"></div>
       <div class="row"><label for="rng-height">Swell H</label><input id="rng-height" type="range" min="0.5" max="4" step="0.1" /><b id="rng-height-v"></b></div>
       <div class="row"><label for="rng-period">Period</label><input id="rng-period" type="range" min="6" max="18" step="1" /><b id="rng-period-v"></b></div>
@@ -98,6 +112,16 @@
       <div class="note" style="margin-top: 8px">
         drag = orbit · right-drag / shift-drag = pan · wheel / pinch = zoom · tap = pick section.<br />
         Seabed tint = break zone (yellow = spilling, red = plunging). Lines = depth every 1 m.
+      </div>
+    </section>
+    <section id="code" aria-label="Terrain program">
+      <div class="note">Terrain in <a href="https://github.com/suitzero/gfl" target="_blank" rel="noopener">GFL</a>: the top of the solid is the seabed. Edit and the waves follow.</div>
+      <textarea id="code-src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="GFL source"></textarea>
+      <div id="code-msg" role="status"></div>
+      <div class="btns">
+        <button id="code-link" type="button">copy link</button>
+        <button id="code-play" type="button">open in GFL playground</button>
+        <button data-code type="button">close</button>
       </div>
     </section>
     <canvas id="section"></canvas>
