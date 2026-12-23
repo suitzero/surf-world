@@ -23,6 +23,12 @@
  *    water deepens again (inside a sandbar) the whitewater dies and the
  *    wave REFORMS as a smaller swell that can break again on the shore.
  *
+ *  - Jetty: slices whose crest runs onto the rocks end there. Energy that
+ *    travels toward the wall cannot pass, so it stacks up on the exposed
+ *    side (the wedge) while the lee side is starved (the shadow); a
+ *    diffusion term D ~ 0.05 c L stands in for diffraction and spreads both.
+ *  - Pier: open piles, waves pass; a small energy loss under the deck.
+ *
  * Fully deterministic for (params, seed).
  */
 import { SeededRng } from '../../sim/prng.ts';
@@ -95,6 +101,16 @@ export function waveNumber(w: number, d: number): number {
   return kd / dd;
 }
 
+/** Crest slope dxc/dz; never differenced across a slice that has ended. */
+export function crestSlope(w: Wave, out: Float64Array): void {
+  for (let j = 0; j < NS; j++) {
+    const jl = j > 0 && !w.dead[j - 1] ? j - 1 : j;
+    const jr = j < NS - 1 && !w.dead[j + 1] ? j + 1 : j;
+    const s = jr > jl ? (w.xc[jr] - w.xc[jl]) / ((jr - jl) * SLICE_DZ) : 0;
+    out[j] = Math.max(-2.5, Math.min(2.5, s));
+  }
+}
+
 function smoothstep(a: number, b: number, v: number): number {
   const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -138,6 +154,11 @@ export class WaveModel {
   readonly summaries: WaveSummary[] = [];
   /** Break onsets (x, z, hollow) since the last drain, for the break-zone map. */
   readonly onsets: number[] = [];
+  /** Water thrown up by rocks / piles since the last drain: x, z, H triples. */
+  readonly splashes: number[] = [];
+  /** 1 on slices whose bed is the jetty mound (left out of the break readout). */
+  readonly onRocks = new Uint8Array(NS);
+  private pilesAt: number[][] = Array.from({ length: NS }, () => []);
   private tmp = new Float64Array(NS);
   private tmp2 = new Float64Array(NS + 1);
 
@@ -148,6 +169,15 @@ export class WaveModel {
   ) {
     this.table = new BedTable(bathy);
     this.rng = new SeededRng(seed);
+    const st = bathy.structure;
+    if (st) {
+      for (let j = 0; j < NS; j++) if (Math.abs(sliceZ(j) - st.z) < st.footprint) this.onRocks[j] = 1;
+      for (const p of st.piles) this.pilesAt[Math.min(NS - 1, Math.floor(p.z / SLICE_DZ))].push(p.x);
+    }
+  }
+
+  private splash(x: number, z: number, H: number): void {
+    if (this.splashes.length < 600) this.splashes.push(x, z, H);
   }
 
   private omega(): number {
@@ -236,6 +266,7 @@ export class WaveModel {
         let pending = false;
         let broken = 0;
         for (let j = 0; j < NS; j++) {
+          if (this.onRocks[j]) continue;
           if (!Number.isNaN(wave.onsetT[j])) broken++;
           else if (!wave.dead[j] && wave.xc[j] < LX) pending = true;
         }
@@ -254,17 +285,15 @@ export class WaveModel {
     const T = this.swell.periodS;
     // Crest slope dxc/dz (central differences, one-sided at the ends).
     const slope = this.tmp;
-    for (let j = 0; j < NS; j++) {
-      const jl = j > 0 ? j - 1 : j;
-      const jr = j < NS - 1 ? j + 1 : j;
-      slope[j] = (xc[jr] - xc[jl]) / ((jr - jl) * SLICE_DZ || 1);
-    }
+    crestSlope(wave, slope);
+    const structure = this.bathy.structure;
     for (let j = 0; j < NS; j++) {
       wave.justLanded[j] = 0;
       if (dead[j]) continue;
       const x = xc[j];
       const d = -this.table.bed(j, x);
       if (d < 0.05 || x > LX + 5) {
+        if (this.onRocks[j] && H[j] > 0.3) this.splash(x, sliceZ(j), H[j]);
         dead[j] = 1;
         H[j] = 0;
         continue;
@@ -330,6 +359,10 @@ export class WaveModel {
       const cAmp = Math.sqrt(G * (d + 0.5 * H[j]));
       c[j] = Math.min(Math.max(cLin, cAmp), cLin * 1.35 + 0.5);
       xc[j] += c[j] * sec * dt;
+      if (structure?.kind === 'pier') {
+        if (H[j] > 0.5) for (const px of this.pilesAt[j]) if (x < px && xc[j] >= px) this.splash(px, sliceZ(j), H[j] * 0.45);
+        if (Math.abs(sliceZ(j) - structure.z) < 5 && x > structure.tipX) A[j] *= 1 - 0.0015 * c[j] * dt;
+      }
     }
     // Alongshore coupling: ray transport of energy flux (upwind, conservative)
     // and a weak crest-line relaxation that keeps the crest continuous.
@@ -361,7 +394,22 @@ export class WaveModel {
       if (frozen(j)) continue;
       A[j] = Math.max(0, A[j] - k * (flux[j + 1] - flux[j]));
     }
-    for (let j = 1; j < NS - 1; j++) slope[j] = xc[j - 1] + xc[j + 1] - 2 * xc[j];
+    if (structure?.kind === 'jetty') {
+      // Diffraction stand-in, only once the crest has reached the tip.
+      flux.fill(0);
+      for (let j = 1; j < NS; j++) {
+        if (frozen(j - 1) || frozen(j) || Math.max(xc[j - 1], xc[j]) < structure.tipX) continue;
+        const D = 0.05 * c[j] * wave.Lloc[j];
+        flux[j] = Math.min(0.24, (D * dt) / (SLICE_DZ * SLICE_DZ)) * (A[j] - A[j - 1]);
+      }
+      for (let j = 0; j < NS; j++) if (!frozen(j)) A[j] = Math.max(0, A[j] + flux[j + 1] - flux[j]);
+    }
+    for (let j = 1; j < NS - 1; j++) {
+      // A crest cut by the rocks is two independent lines.
+      const l = dead[j - 1] ? xc[j] : xc[j - 1];
+      const r = dead[j + 1] ? xc[j] : xc[j + 1];
+      slope[j] = l + r - 2 * xc[j];
+    }
     for (let j = 1; j < NS - 1; j++) if (!dead[j]) xc[j] += 0.08 * slope[j];
   }
 
@@ -370,7 +418,7 @@ export class WaveModel {
     for (let w = this.waves.length - 1; w >= 0; w--) {
       const wave = this.waves[w];
       if (!wave.alive) continue;
-      for (let j = 0; j < NS; j++) if (!Number.isNaN(wave.onsetT[j])) return this.summarize(wave);
+      for (let j = 0; j < NS; j++) if (!Number.isNaN(wave.onsetT[j]) && !this.onRocks[j]) return this.summarize(wave);
     }
     return null;
   }
@@ -388,7 +436,7 @@ export class WaveModel {
       let peak = -1;
       for (let j = 0; j < NS; j++) {
         const t = wave.onsetT[j];
-        if (!Number.isNaN(t) && t < first) {
+        if (!Number.isNaN(t) && t < first && !this.onRocks[j]) {
           first = t;
           peak = j;
         }
@@ -398,7 +446,7 @@ export class WaveModel {
       let bestScore = -Infinity;
       for (let j = 0; j < NS; j++) {
         const st = wave.st[j];
-        if (wave.dead[j] || st < 1.3 || st > 2.0) continue;
+        if (wave.dead[j] || this.onRocks[j] || st < 1.3 || st > 2.0) continue;
         const score = Math.abs(j - peak) + wave.H[j] * 2 + (j > peak ? 0.5 : 0);
         if (score > bestScore) {
           bestScore = score;
@@ -424,7 +472,7 @@ export class WaveModel {
     let first = Infinity;
     let peak = 0;
     for (let j = 0; j < NS; j++) {
-      if (Number.isNaN(wave.onsetT[j])) continue;
+      if (Number.isNaN(wave.onsetT[j]) || this.onRocks[j]) continue;
       n++;
       sx += wave.onsetX[j];
       sd += wave.onsetD[j];
@@ -447,6 +495,7 @@ export class WaveModel {
       const ta = wave.onsetT[j - W];
       const tb = wave.onsetT[j + W];
       if (Number.isNaN(ta) || Number.isNaN(tb) || Number.isNaN(wave.onsetT[j])) continue;
+      if (this.onRocks[j - W] || this.onRocks[j] || this.onRocks[j + W]) continue;
       const dT = tb - ta;
       const v = Math.abs(dT) < 1e-9 ? Infinity : (2 * W * SLICE_DZ) / Math.abs(dT);
       const c = Math.max(0.5, wave.c[j]);

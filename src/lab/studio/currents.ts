@@ -29,7 +29,7 @@
  */
 import { LX } from './bathy.ts';
 import type { WaveModel } from './waves.ts';
-import { G, NS, SLICE_DZ } from './waves.ts';
+import { G, NS, SLICE_DZ, crestSlope } from './waves.ts';
 
 export const CX0 = -10;
 export const CDX = 2;
@@ -38,6 +38,8 @@ export const CNZ = NS;
 
 const CF_SAND = 0.015;
 const CF_ROCK = 0.08;
+/** Extra drag of a pier's piles on the flow under the deck. */
+const CF_PILES = 0.03;
 const NU_EDDY = 0.8;
 const H_MIN = 0.15;
 /** Gains that keep speeds in the observed range (see header). */
@@ -74,6 +76,7 @@ export class CurrentField {
 
   constructor(model: WaveModel) {
     const rock = model.bathy.rock;
+    const st = model.bathy.structure;
     for (let j = 0; j < CNZ; j++)
       for (let i = 0; i < CNX; i++) {
         const x = CX0 + (i + 0.5) * CDX;
@@ -82,6 +85,7 @@ export class CurrentField {
         this.h[k] = d > H_MIN ? d : 0;
         const r = rock(Math.max(0, x), (j + 0.5) * SLICE_DZ);
         this.cf[k] = CF_SAND + (CF_ROCK - CF_SAND) * Math.min(1, Math.max(0, r));
+        if (st?.kind === 'pier' && x > st.tipX && Math.abs((j + 0.5) * SLICE_DZ - st.z) < 5) this.cf[k] += CF_PILES;
       }
     const NXF = CNX + 1;
     for (let j = 0; j < CNZ; j++)
@@ -108,11 +112,7 @@ export class CurrentField {
     const Wb = 6; // deposit band width around the crest (m)
     for (const w of model.waves) {
       if (!w.alive) continue;
-      for (let j = 0; j < NS; j++) {
-        const jl = j > 0 ? j - 1 : j;
-        const jr = j < NS - 1 ? j + 1 : j;
-        sl[j] = (w.xc[jr] - w.xc[jl]) / ((jr - jl) * SLICE_DZ || 1);
-      }
+      crestSlope(w, sl);
       for (let j = 0; j < NS; j++) {
         if (w.dead[j]) continue;
         const H = w.H[j];

@@ -11,18 +11,48 @@
 export const LX = 260; // cross-shore extent (m)
 export const LZ = 200; // alongshore extent (m)
 
-export type StudioPreset = 'beach' | 'sandbar' | 'reef' | 'point' | 'slab' | 'shorebreak';
+export type StudioPreset = 'beach' | 'sandbar' | 'reef' | 'point' | 'slab' | 'shorebreak' | 'jetty' | 'pier';
 
-export const PRESETS: { id: StudioPreset; label: string; note: string }[] = [
+/** dir = swell direction (deg) that shows the spot best; 0 when omitted. */
+export const PRESETS: { id: StudioPreset; label: string; note: string; dir?: number }[] = [
   { id: 'beach', label: 'Beach break (gentle)', note: '1:45 sand slope — waves crumble early (spilling), long whitewater ride' },
   { id: 'sandbar', label: 'Sandbar + rip channel', note: 'bar breaks first, A-frame peaks either side of the rip, reform on the inside' },
   { id: 'reef', label: 'Reef peak (A-frame)', note: 'steep reef wedge — hollow plunging peak peeling left and right' },
   { id: 'point', label: 'Point break', note: 'reef edge angled to the swell — long, even right-hand peel' },
   { id: 'slab', label: 'Slab', note: 'deep water hits a shallow ledge — thick, heaving, ultra-hollow barrel' },
   { id: 'shorebreak', label: 'Shorebreak / closeout', note: 'steep uniform beach — the whole wave dumps at once (no peel)' },
+  {
+    id: 'jetty',
+    label: 'Jetty (rock groyne)',
+    note: 'angled swell stacks up against the exposed side (wedge) and peels away from the rocks; the other side is sheltered; a rip runs out along the wall',
+    dir: 14,
+  },
+  {
+    id: 'pier',
+    label: 'Pier (on piles)',
+    note: 'waves pass between the piles; sand banks build on both sides and break first, the scoured channel under the deck stays deeper and drains as a rip',
+  },
 ];
 
+/** Something built in the water. Runs cross-shore along z from the tip to the beach. */
+export interface Structure {
+  kind: 'jetty' | 'pier';
+  /** Seaward end and landward end (m, cross-shore). */
+  tipX: number;
+  endX: number;
+  z: number;
+  /** Alongshore half-width (m) where the bed belongs to the structure (0 = open piles). */
+  footprint: number;
+  /** Pile positions (pier only). */
+  piles: { x: number; z: number }[];
+}
+
+export const PIER_DECK_Y = 6;
+export const PIER_HALF_WIDTH = 4;
+
 export interface Bathymetry {
+  /** Pier / jetty standing on this bed, if any. */
+  structure?: Structure;
   preset: StudioPreset;
   /** Offshore depth (m) at x = 0. */
   depth0: number;
@@ -49,6 +79,7 @@ export function makeBathymetry(preset: StudioPreset, depth0 = 10): Bathymetry {
   const shoreX = 236;
   let bed: (x: number, z: number) => number;
   let rock: (x: number, z: number) => number = () => 0;
+  let structure: Structure | undefined;
   switch (preset) {
     case 'beach': {
       bed = (x, z) => {
@@ -136,6 +167,54 @@ export function makeBathymetry(preset: StudioPreset, depth0 = 10): Bathymetry {
       };
       break;
     }
+    case 'jetty': {
+      // Rubble mound straight out from the beach. Sand carried by the
+      // longshore drift (toward -z) piles up on the exposed +z side: the
+      // shoreline steps out there and a bank grows beside the rocks; the
+      // sheltered side is starved. A trough is scoured along the wall.
+      const zJ = 70;
+      const tipX = 150;
+      const crestY = 2.5;
+      const crestHalf = 3;
+      const slope = 1.5; // horizontal : vertical
+      // Distance outside the flat crest (rounded head at the tip, runs out on the beach).
+      const out = (x: number, z: number) => Math.max(0, Math.hypot(Math.max(0, tipX - x, 0.6 * (x - shoreX)), z - zJ) - crestHalf);
+      const sand = (x: number, z: number) => {
+        const e = z - zJ;
+        const exposed = smooth(-5, 5, e);
+        const shore = shoreX + 6 * (1 - exposed) - 26 * exposed * Math.exp(-Math.max(0, e) / 70);
+        let b = -D + (D - 0.2) * Math.min(1, x / shore);
+        const far = Math.max(0, e - 34);
+        const xb = 140 + 0.55 * far;
+        b += 2.0 * smooth(16, 34, e) * Math.exp(-far / 75) * Math.exp(-(((x - xb) / 13) ** 2));
+        b -= 1.3 * Math.exp(-(((e - 14) / 8) ** 2)) * smooth(120, 145, x) * (1 - smooth(195, 210, x));
+        return withShore(b, x, shore);
+      };
+      bed = (x, z) => Math.max(sand(x, z), crestY - out(x, z) / slope);
+      rock = (x, z) => (crestY - out(x, z) / slope > sand(x, z) ? 1 : 0);
+      structure = { kind: 'jetty', tipX, endX: shoreX, z: zJ, footprint: 13, piles: [] };
+      break;
+    }
+    case 'pier': {
+      const zP = 100;
+      const tipX = 124;
+      const endX = 252;
+      bed = (x, z) => {
+        let b = -D + (D - 0.2) * Math.min(1, x / shoreX);
+        // Banks either side, deepening away from the pier.
+        const away = Math.abs(Math.abs(z - zP) - 26);
+        const under = Math.exp(-(((z - zP) / 9) ** 2));
+        const xb = 150 + 0.5 * away;
+        b += (1.7 * Math.exp(-away / 38) * (1 - under) - 0.5 * under) * Math.exp(-(((x - xb) / 13) ** 2));
+        // Scour under the deck.
+        b -= 0.8 * under * smooth(115, 140, x) * (1 - smooth(205, 225, x));
+        return withShore(b, x, shoreX);
+      };
+      const piles: { x: number; z: number }[] = [];
+      for (let x = tipX + 2; x <= endX; x += 8) for (const s of [-1, 1]) piles.push({ x, z: zP + s * (PIER_HALF_WIDTH - 1) });
+      structure = { kind: 'pier', tipX, endX, z: zP, footprint: 0, piles };
+      break;
+    }
   }
-  return { preset, depth0: preset === 'slab' ? D * 1.3 : D, bed, rock };
+  return { preset, depth0: preset === 'slab' ? D * 1.3 : D, bed, rock, structure };
 }

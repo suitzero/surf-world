@@ -7,8 +7,11 @@
  *    water, the live water surface, where waves broke on this section, and
  *    the cross-shore current at the bed and at the surface.
  */
-import { LX } from './bathy.ts';
+import { LX, PIER_DECK_Y, PIER_HALF_WIDTH } from './bathy.ts';
 import type { CurrentField } from './currents.ts';
+import type { OrbitalField } from './orbital.ts';
+import { DU, NU, STRIDE, U0 } from './surface.ts';
+import type { SurfaceBuilder } from './surface.ts';
 import { NS, SLICE_DZ, sliceZ } from './waves.ts';
 import type { WaveModel } from './waves.ts';
 
@@ -16,6 +19,36 @@ export const ARROW_M_PER_MS = 6; // arrow length (m) per 1 m/s
 
 const SURF_RGB = [0.45, 0.95, 1.0];
 const BED_RGB = [1.0, 0.55, 0.2];
+const RISE_RGB = [1.0, 0.95, 0.25];
+export const NOW_M_PER_MS = 2.6; // same, for the instantaneous flow (much faster)
+
+/** cyan = shoreward, orange = seaward, yellow = rising. */
+function flowColor(u: number, w: number): number[] {
+  const base = u >= 0 ? SURF_RGB : BED_RGB;
+  const r = Math.min(1, Math.max(0, (w - 0.3 * Math.abs(u)) / 0.5));
+  return base.map((q, i) => q + (RISE_RGB[i] - q) * r);
+}
+
+/** Ground velocity of surface water on a wave moving at c; rel = height / H, (tx, ty) = up-face tangent. */
+export function faceVelocity(c: number, rel: number, tx: number, ty: number, out: number[]): void {
+  const q = c * Math.sqrt(1 - Math.min(1, Math.max(0, rel)));
+  out[0] = c + q * tx;
+  out[1] = q * ty;
+}
+
+/** Yellow while climbing, white once it is thrown forward with the lip. */
+function faceColor(v: number[]): number[] {
+  const r = Math.min(1, Math.max(0, v[1]) / (0.35 * Math.abs(v[0]) + 0.01));
+  return RISE_RGB.map((q) => 1 + (q - 1) * r);
+}
+
+/** Unit vector across an arrow so that its flat side faces the eye. */
+function facing(d: number[], p: number[], eye: number[]): number[] {
+  const e = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+  const c = [d[1] * e[2] - d[2] * e[1], d[2] * e[0] - d[0] * e[2], d[0] * e[1] - d[1] * e[0]];
+  const l = Math.hypot(c[0], c[1], c[2]);
+  return l < 1e-6 ? [-d[2], 0, d[0]] : [c[0] / l, c[1] / l, c[2] / l];
+}
 
 export class OverlayBuilder {
   data = new Float32Array(7 * 3 * 3 * 6000);
@@ -97,6 +130,99 @@ export class OverlayBuilder {
     }
   }
 
+  /**
+   * The same layer with the wave's own back-and-forth added, right now.
+   * Arrows sit on the moving surface and tilt with it (up the face); each
+   * is turned toward the eye so it also reads from a low camera.
+   */
+  layerNow(cur: CurrentField, orb: OrbitalField, surface: SurfaceBuilder, model: WaveModel, s: number, scale: number, offset: boolean, eye: number[]): void {
+    const rgb = s > 0.5 ? SURF_RGB : BED_RGB;
+    const o = this.tmp;
+    const v = [0, 0, 0];
+    for (let j = offset ? 4 : 1; j < NS; j += 6) {
+      const z = sliceZ(j);
+      orb.compute(surface, j);
+      for (let x = offset ? 4 : 0; x < LX; x += 8) {
+        const bed = model.table.bed(j, x);
+        if (bed > -0.3 || !cur.sample(x, j, s, o)) continue;
+        orb.sample(x, s, v);
+        const ux = v[0] + o[0];
+        const uy = v[1];
+        const uz = v[2] + o[1];
+        const sp = Math.hypot(ux, uy, uz);
+        if (sp < 0.12) continue;
+        const L = Math.min(7.5, Math.max(1, sp * NOW_M_PER_MS));
+        const d = [ux / sp, uy / sp, uz / sp];
+        const p = [x, s > 0.5 ? orb.top(x) + 0.3 : bed + 0.3, z];
+        const rise = Math.min(1, Math.max(0, uy) / 0.8);
+        const c = rgb.map((q, i) => q + (RISE_RGB[i] - q) * rise);
+        this.arrow([p[0] - (d[0] * L) / 2, p[1] - (d[1] * L) / 2, p[2] - (d[2] * L) / 2], d, facing(d, p, eye), L, 0.42 * scale, c, 0.6 + 0.35 * Math.min(1, sp / 2));
+      }
+    }
+  }
+
+  /**
+   * Water running up the wave face and out with the lip. Seen from the wave
+   * the surface water streams along the face at q = c sqrt(1 - y/H)
+   * (Bernoulli for a wave at the breaking limit: q = 0 at the crest), so on
+   * the ground it moves at c forward + q along the face.
+   */
+  private faceArrows(surface: SurfaceBuilder, model: WaveModel, j: number, zPlane: number, scale: number): void {
+    const v = [0, 0];
+    for (const w of model.waves) {
+      if (w.dead[j] || w.H[j] < 0.4 || w.st[j] > 2.1 || (w.st[j] < 1 && w.q[j] < 0.35)) continue;
+      const gap = Math.max(0.55, 0.28 * w.H[j]);
+      let run = gap * 0.5;
+      const i0 = Math.max(1, Math.ceil((w.xc[j] - U0) / DU));
+      for (let i = i0; i < NU - 1 && i < i0 + 90; i++) {
+        const o = (j * NU + i) * STRIDE;
+        const d = surface.data;
+        const [x, y] = [d[o], d[o + 1]];
+        // Up-face tangent: from the toe back toward the crest.
+        const tx = d[o - STRIDE] - d[o + STRIDE];
+        const ty = d[o - STRIDE + 1] - d[o + STRIDE + 1];
+        const l = Math.hypot(tx, ty);
+        if (l < 1e-5) continue;
+        run += l / 2;
+        if (run < gap || y < 0.04 * w.H[j]) continue;
+        run = 0;
+        faceVelocity(w.c[j], y / w.H[j], tx / l, ty / l, v);
+        const sp = Math.hypot(v[0], v[1]);
+        if (sp < 0.3) continue;
+        const L = Math.min(2.2, Math.max(0.5, sp * 0.3)) * Math.min(1.2, 0.5 + 0.25 * w.H[j]);
+        const u = [v[0] / sp, v[1] / sp, 0];
+        this.arrow([x - u[0] * L * 0.5, y - u[1] * L * 0.5, zPlane + 0.05], u, [-u[1], u[0], 0], L, 0.15 * scale, faceColor(v), 1);
+      }
+    }
+  }
+
+  /**
+   * Velocity in the cut plane, right now. Colour = where the water is going:
+   * cyan toward the beach, orange drawn back to sea, yellow up the face.
+   */
+  sectionNow(cur: CurrentField, orb: OrbitalField, surface: SurfaceBuilder, model: WaveModel, j: number, zPlane: number, scale: number): void {
+    const o = this.tmp;
+    const v = [0, 0, 0];
+    for (let x = 0; x < LX; x += 2.5) {
+      const bed = model.table.bed(j, x);
+      if (bed > -0.4) continue;
+      const depth = orb.top(x) - bed;
+      const levels = Math.max(2, Math.min(6, Math.round(depth / 0.8)));
+      for (let q = 0; q < levels; q++) {
+        const s = (q + 0.5) / levels;
+        if (!cur.sample(x, j, s, o)) continue;
+        orb.sample(x, s, v);
+        const ux = v[0] + o[0];
+        const sp = Math.hypot(ux, v[1]);
+        if (sp < 0.08) continue;
+        const L = Math.min(3.2, Math.max(0.35, sp * 0.75));
+        const d = [ux / sp, v[1] / sp, 0];
+        this.arrow([x - (d[0] * L) / 2, bed + s * depth - (d[1] * L) / 2, zPlane], d, [-d[1], d[0], 0], L, 0.14 * scale, flowColor(ux, v[1]), 0.95);
+      }
+    }
+    this.faceArrows(surface, model, j, zPlane, scale);
+  }
+
   /** Vertical profile of cross-shore arrows on the cut plane (side view). */
   sectionProfile(cur: CurrentField, model: WaveModel, j: number, zPlane: number, scale: number): void {
     const o = this.tmp;
@@ -151,7 +277,8 @@ export class SectionPanel {
     j: number,
     surface: number[],
     onsets: SectionOnset[],
-    cur: CurrentField | null
+    cur: CurrentField | null,
+    orb: OrbitalField | null
   ): void {
     const cv = this.canvas;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -282,36 +409,61 @@ export class SectionPanel {
       g.setLineDash([]);
       g.fillStyle = '#ffd166';
       g.textBaseline = 'bottom';
-      g.fillText(`breaks here · ${d.toFixed(1)} m deep`, Math.min(sx(mean) + 4, w - 150), sy(-d) - 2);
+      g.fillText(`breaks here · ${d.toFixed(1)} m deep`, Math.min(sx(mean) + 4, w - 160), padT + 28);
     }
-    // Cross-shore current: bed (orange) and surface (cyan) arrows.
+    // Water velocity: near the bed and near the surface.
     if (cur) {
       const o = [0, 0];
-      for (let x = 0; x < LX; x += 10) {
+      const v = [0, 0, 0];
+      for (let x = 0; x < LX; x += orb ? 6 : 10) {
         const bed = model.table.bed(j, x);
         if (bed > -0.4) continue;
+        const top = orb ? orb.top(x) : 0;
         for (const s of [0.05, 0.95]) {
           if (!cur.sample(x, j, s, o)) continue;
-          const u = o[0];
-          const len = Math.max(-26, Math.min(26, u * 22));
-          if (Math.abs(len) < 2) continue;
-          const y = sy(bed + s * -bed);
-          const X = sx(x);
-          g.strokeStyle = s < 0.5 ? '#ff8c33' : '#73f2ff';
-          g.fillStyle = g.strokeStyle;
+          let u = o[0];
+          let up = 0;
+          if (orb) {
+            orb.sample(x, s, v);
+            u += v[0];
+            up = v[1];
+          }
+          const sp = Math.hypot(u, up);
+          const len = Math.min(orb ? 18 : 26, sp * (orb ? 9 : 22));
+          if (len < 2) continue;
+          const [r, gg, bb] = orb ? flowColor(u, up) : s < 0.5 ? BED_RGB : SURF_RGB;
+          g.strokeStyle = g.fillStyle = `rgb(${r * 255}, ${gg * 255}, ${bb * 255})`;
           g.lineWidth = 1.6;
+          g.save();
+          g.translate(sx(x), sy(bed + s * (top - bed)));
+          g.rotate(Math.atan2(-up, u));
           g.beginPath();
-          g.moveTo(X - len / 2, y);
-          g.lineTo(X + len / 2, y);
+          g.moveTo(-len / 2, 0);
+          g.lineTo(len / 2, 0);
           g.stroke();
-          const d = Math.sign(len);
           g.beginPath();
-          g.moveTo(X + len / 2 + d * 4, y);
-          g.lineTo(X + len / 2 - d * 1, y - 3);
-          g.lineTo(X + len / 2 - d * 1, y + 3);
+          g.moveTo(len / 2 + 4, 0);
+          g.lineTo(len / 2 - 1, -3);
+          g.lineTo(len / 2 - 1, 3);
           g.closePath();
           g.fill();
+          g.restore();
         }
+      }
+    }
+    // Pier deck and piles, when the section runs along it.
+    const st = model.bathy.structure;
+    if (st?.kind === 'pier' && Math.abs(sliceZ(j) - st.z) < PIER_HALF_WIDTH + 1) {
+      g.strokeStyle = g.fillStyle = '#b08a5c';
+      g.lineWidth = 1.5;
+      const yd = sy(Math.min(yTop - 0.4, PIER_DECK_Y));
+      g.fillRect(sx(st.tipX), yd - 2, sx(st.endX) - sx(st.tipX), 4);
+      for (const p of st.piles) {
+        if (p.z > st.z) continue;
+        g.beginPath();
+        g.moveTo(sx(p.x), yd);
+        g.lineTo(sx(p.x), sy(model.table.bed(j, p.x)));
+        g.stroke();
       }
     }
     // Title.

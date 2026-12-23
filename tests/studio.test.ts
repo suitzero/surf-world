@@ -25,12 +25,24 @@
  *     and the shore is offshore, at > 0.2 m/s.
  * (j) Oblique swell on the beach drives a longshore current along the wave
  *     travel direction (-z for +15 deg), |V| > 0.1 m/s, mirrored at -15 deg.
+ * (k) Instantaneous flow on the reef: ahead of a steep crest the water near
+ *     the surface is drawn seaward (u < -0.3 m/s), under the crest it goes
+ *     shoreward (u > 1 m/s), and it rises on the face (w > 0.5 m/s); on the
+ *     face itself the water climbs, and moves at c where the face is flat.
+ * (l) Jetty, +14 deg swell: the exposed side gets clearly bigger waves than
+ *     the sheltered side (> 1.15x), waves end on the rocks (splashes), and
+ *     the depth-mean flow along the exposed wall is offshore (< -0.2 m/s).
+ * (m) Pier: waves pass (no dead slice at the tip); the banks beside it break
+ *     further out than the scoured channel under the deck (> 20 m), and the
+ *     flow under the deck is offshore (< -0.2 m/s).
  */
 import { describe, expect, it } from 'vitest';
 import { makeBathymetry } from '../src/lab/studio/bathy.ts';
 import type { StudioPreset } from '../src/lab/studio/bathy.ts';
 import { FRONT_END_X, N_CTRL, evalFront, frontControls } from '../src/lab/studio/profile.ts';
 import { CurrentField } from '../src/lab/studio/currents.ts';
+import { OrbitalField } from '../src/lab/studio/orbital.ts';
+import { faceVelocity } from '../src/lab/studio/overlay.ts';
 import { NU, STRIDE, SurfaceBuilder } from '../src/lab/studio/surface.ts';
 import { NS, SLICE_DZ, WaveModel } from '../src/lab/studio/waves.ts';
 import type { WaveSummary } from '../src/lab/studio/waves.ts';
@@ -227,5 +239,102 @@ describe('Wave Studio currents', () => {
     console.log(`[studio j] longshore V +15deg ${a.toFixed(2)} -15deg ${b.toFixed(2)} m/s`);
     expect(a).toBeLessThan(-0.1);
     expect(b).toBeGreaterThan(0.1);
+  });
+});
+
+describe('Wave Studio instantaneous flow', () => {
+  it('(k) water is drawn seaward ahead of the wave, up the face, shoreward under the crest', () => {
+    const m = new WaveModel(makeBathymetry('reef'), { heightM: 1.8, periodS: 12, directionDeg: 0, sets: false }, 7);
+    const s = new SurfaceBuilder();
+    const orb = new OrbitalField();
+    const j = NS >> 1;
+    const v = [0, 0, 0];
+    let seen = 0;
+    let back = Infinity;
+    let crest = -Infinity;
+    let rise = -Infinity;
+    for (let t = 0; t < 60 && !seen; t += 1 / 60) {
+      m.step(1 / 60);
+      const w = m.waves.find((q) => !q.dead[j] && q.st[j] < 1 && q.q[j] > 0.9);
+      if (!w) continue;
+      seen = 1;
+      s.build(m, 1 / 60, null);
+      orb.begin(m);
+      orb.compute(s, j);
+      for (let x = w.xc[j] - 4; x < w.xc[j] + 25; x += 0.5) {
+        orb.sample(x, 0.95, v);
+        if (x > w.xc[j] + 2) back = Math.min(back, v[0]);
+        else crest = Math.max(crest, v[0]);
+        rise = Math.max(rise, v[1]);
+      }
+    }
+    console.log(`[studio k] ahead ${back.toFixed(2)} crest ${crest.toFixed(2)} rise ${rise.toFixed(2)} m/s`);
+    expect(seen).toBe(1);
+    expect(back).toBeLessThan(-0.3);
+    expect(crest).toBeGreaterThan(1);
+    expect(rise).toBeGreaterThan(0.5);
+    const f = [0, 0];
+    faceVelocity(5, 0, -1, 0, f); // flat water at the toe: at rest
+    expect(Math.abs(f[0]) + Math.abs(f[1])).toBeLessThan(1e-9);
+    faceVelocity(5, 0.5, 0, 1, f); // vertical face: climbing
+    expect(f[1]).toBeGreaterThan(3);
+  });
+});
+
+/** Depth-mean cross-shore flow over an x-range on the slice at z. */
+function meanU(m: WaveModel, c: CurrentField, z: number, xa: number, xb: number): number {
+  const o = [0, 0];
+  const j = Math.floor(z / SLICE_DZ);
+  let u = 0;
+  let n = 0;
+  for (let x = xa; x < xb; x += 2) {
+    if (-m.table.bed(j, x) < 0.5) continue;
+    for (const s of [0, 0.25, 0.5, 0.75, 1]) {
+      c.sample(x, j, s, o);
+      u += o[0];
+      n++;
+    }
+  }
+  return u / n;
+}
+
+/** Last break position (m) on the slice at z. */
+function breakAt(m: WaveModel, z: number): number {
+  const j = Math.floor(z / SLICE_DZ);
+  for (let k = m.onsets.length - 3; k >= 0; k -= 3) if (Math.floor(m.onsets[k + 1] / SLICE_DZ) === j) return m.onsets[k];
+  return NaN;
+}
+
+describe('Wave Studio structures', () => {
+  it('(l) jetty: bigger on the exposed side, waves end on the rocks, rip along the wall', () => {
+    const { m, c } = flow('jetty', 14);
+    const lee: number[] = [];
+    const exposed: number[] = [];
+    for (let t = 0; t < 12; t += 1 / 60) {
+      m.step(1 / 60);
+      for (const w of m.waves)
+        for (let j = 0; j < NS; j++) {
+          if (w.dead[j] || m.onRocks[j] || Math.abs(w.xc[j] - 154) > 0.1) continue;
+          const e = (j + 0.5) * SLICE_DZ - 70;
+          if (e < 0 && e > -30) lee.push(w.H[j]);
+          if (e > 0 && e < 30) exposed.push(w.H[j]);
+        }
+    }
+    const max = (a: number[]) => Math.max(...a);
+    const u = meanU(m, c, 88, 150, 200);
+    console.log(`[studio l] H exposed ${max(exposed).toFixed(2)} lee ${max(lee).toFixed(2)} m, rip ${u.toFixed(2)} m/s, splashes ${m.splashes.length / 3}`);
+    expect(max(exposed) / max(lee)).toBeGreaterThan(1.15);
+    expect(m.splashes.length).toBeGreaterThan(0);
+    expect(u).toBeLessThan(-0.2);
+  });
+
+  it('(m) pier: waves pass, the banks break first, rip under the deck', () => {
+    const { m, c } = flow('pier', 0);
+    const under = breakAt(m, 100);
+    const beside = breakAt(m, 126);
+    const u = meanU(m, c, 100, 150, 200);
+    console.log(`[studio m] break x under ${under.toFixed(0)} beside ${beside.toFixed(0)} m, flow under deck ${u.toFixed(2)} m/s`);
+    expect(under - beside).toBeGreaterThan(20);
+    expect(u).toBeLessThan(-0.2);
   });
 });

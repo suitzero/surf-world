@@ -59,11 +59,24 @@ the bathymetry decides, and draw the shape with a proper breaking-wave model.
   undertow (offshore near the bed, shoreward at the surface), longshore
   currents under oblique swell and rip currents in channels. In the side
   cut a vertical profile of arrows is drawn on the cut plane.
+- **Instantaneous flow** (`orbital.ts`, on by default, "with waves (now)"
+  toggles back to the average): adds the wave's own back-and-forth, read off
+  the drawn surface with the permanent-form relation u = c·η/(h+η),
+  w = −c·∂η/∂x. Water ahead of the wave is sucked back to sea, climbs the
+  face and is thrown shoreward with the lip; in the side cut arrows follow
+  the face itself.
+- **Jetty / pier**: the jetty is part of the bed, so crests end on the rocks
+  (splash), oblique energy stacks up on the exposed side, the lee is
+  sheltered (diffusion stands in for diffraction) and a rip runs out along
+  the wall. Reflected waves are not modelled. The pier stands on open piles:
+  waves pass, the banks beside it break first, the scoured channel under the
+  deck drains as a rip.
 - Terrains: gentle beach, sandbar with rip, reef A-frame, point, slab,
-  shorebreak. Slow-mo, swell height/period/direction, sets.
+  shorebreak, jetty, pier. Slow-mo, swell height/period/direction, sets.
 - Verification: `tests/studio.test.ts` (breaker type and peel follow the
   bathymetry, mirror symmetry, determinism, real overhang in the mesh,
-  undertow / rip / longshore current directions).
+  undertow / rip / longshore current directions, flow around the crest,
+  jetty shelter and rip, pier banks).
 
 ## Controls
 

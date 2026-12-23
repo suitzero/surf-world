@@ -5,7 +5,8 @@
 import { LX, LZ, PRESETS, makeBathymetry } from './bathy.ts';
 import type { StudioPreset } from './bathy.ts';
 import { CurrentField } from './currents.ts';
-import { ARROW_M_PER_MS, OverlayBuilder, SectionPanel } from './overlay.ts';
+import { OrbitalField } from './orbital.ts';
+import { ARROW_M_PER_MS, NOW_M_PER_MS, OverlayBuilder, SectionPanel } from './overlay.ts';
 import type { SectionOnset } from './overlay.ts';
 import { Spray, StudioRenderer } from './render.ts';
 import type { CameraState } from './render.ts';
@@ -25,11 +26,14 @@ const surface = new SurfaceBuilder();
 const spray = new Spray();
 
 const params = new URLSearchParams(location.search);
+function presetDir(id: string | null): number {
+  return PRESETS.find((p) => p.id === id)?.dir ?? 0;
+}
 const state = {
   preset: (params.get('preset') as StudioPreset) || 'reef',
   height: Number(params.get('h') ?? 1.8),
   period: Number(params.get('t') ?? 12),
-  dir: Number(params.get('dir') ?? 0),
+  dir: Number(params.get('dir') ?? presetDir(params.get('preset'))),
   sets: true,
   speed: Number(params.get('speed') ?? 0.6),
   paused: false,
@@ -38,12 +42,15 @@ const state = {
   section: window.innerWidth > 820,
   flowSurface: false,
   flowBottom: false,
+  /** Arrows show the water right now (waves included), not just the mean current. */
+  flowNow: true,
   seed: 7,
 };
 
 let model: WaveModel;
 let currents: CurrentField;
 const overlay = new OverlayBuilder();
+const orbital = new OrbitalField();
 const sectionPanel = new SectionPanel($<HTMLCanvasElement>('section'));
 const sectionOnsets: SectionOnset[][] = Array.from({ length: NS }, () => []);
 
@@ -88,6 +95,7 @@ function rebuild(): void {
     if (currents.pending() >= 1) currents.update(t > 12 ? 6 : 1);
   }
   drainOnsets();
+  model.splashes.length = 0;
   $('preset-note').textContent = PRESETS.find((p) => p.id === state.preset)?.note ?? '';
 }
 
@@ -250,16 +258,25 @@ for (const p of PRESETS) {
 }
 sel.value = state.preset;
 sel.addEventListener('change', () => {
+  // Follow the spot's suggested swell angle unless the user has set their own.
+  const own = state.dir !== presetDir(state.preset);
   state.preset = sel.value as StudioPreset;
+  if (!own) {
+    state.dir = presetDir(state.preset);
+    showDir();
+  }
   rebuild();
   setView(currentView);
 });
 
-function bindRange(id: string, key: 'height' | 'period' | 'dir' | 'speed', fmt: (v: number) => string, live: boolean): void {
+function bindRange(id: string, key: 'height' | 'period' | 'dir' | 'speed', fmt: (v: number) => string, live: boolean): () => void {
   const el = $<HTMLInputElement>(id);
   const out = $(id + '-v');
-  el.value = String(state[key]);
-  out.textContent = fmt(state[key]);
+  const show = () => {
+    el.value = String(state[key]);
+    out.textContent = fmt(state[key]);
+  };
+  show();
   el.addEventListener('input', () => {
     state[key] = Number(el.value);
     out.textContent = fmt(state[key]);
@@ -270,10 +287,11 @@ function bindRange(id: string, key: 'height' | 'period' | 'dir' | 'speed', fmt: 
     }
   });
   if (!live) el.addEventListener('change', () => rebuild());
+  return show;
 }
 bindRange('rng-height', 'height', (v) => `${v.toFixed(1)} m`, true);
 bindRange('rng-period', 'period', (v) => `${v.toFixed(0)} s`, true);
-bindRange('rng-dir', 'dir', (v) => `${v > 0 ? '+' : ''}${v.toFixed(0)}°`, true);
+const showDir = bindRange('rng-dir', 'dir', (v) => `${v > 0 ? '+' : ''}${v.toFixed(0)}°`, true);
 bindRange('rng-speed', 'speed', (v) => `${v.toFixed(2)}×`, true);
 
 document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) =>
@@ -366,18 +384,50 @@ function camScale(): number {
   return Math.min(4, Math.max(0.5, d / 60));
 }
 
+const legendEl = $('flow-legend');
+function legendHtml(): string {
+  const k = (c: string, t: string) => `<span style="color:${c}">━▶</span> ${t}`;
+  const cyan = '#73f2ff';
+  const orange = '#ff8c33';
+  const yellow = '#fff240';
+  if (state.flowNow && state.cut) return `NOW  ${k(orange, 'sucked back')}  ${k(yellow, 'up the face')}  ${k(cyan, 'to beach')}  ${k('#fff', 'lip')}`;
+  if (state.flowNow) return `NOW  ${k(cyan, 'surface')}  ${k(orange, 'near bed')}  ${k(yellow, 'rising')}  · ${NOW_M_PER_MS} m = 1 m/s`;
+  return `MEAN  ${k(cyan, 'surface')}  ${k(orange, 'near bed')}  · ${ARROW_M_PER_MS} m = 1 m/s`;
+}
+
 function buildOverlay(): void {
   overlay.reset();
   const sc = camScale();
   const flow = state.flowSurface || state.flowBottom;
   // In the side cut only the vertical profile on the cut plane is drawn
   // (layer arrows in front of the plane would hide the cross-section).
-  if (state.flowBottom && !state.cut) overlay.layer(currents, model, 0, sc, state.flowSurface);
-  if (state.flowSurface && !state.cut) overlay.layer(currents, model, 1, sc, false);
-  if (flow && state.cut) overlay.sectionProfile(currents, model, state.cutSlice, sliceZ(state.cutSlice) + 0.15, Math.min(1.5, sc));
+  const j = state.cutSlice;
+  if (flow && state.flowNow) {
+    orbital.begin(model);
+    if (state.cut) {
+      orbital.compute(surface, j);
+      overlay.sectionNow(currents, orbital, surface, model, j, sliceZ(j) + 0.15, Math.min(1.5, sc));
+    } else {
+      if (state.flowBottom) overlay.layerNow(currents, orbital, surface, model, 0, sc, state.flowSurface, cam.eye);
+      if (state.flowSurface) overlay.layerNow(currents, orbital, surface, model, 1, sc, false, cam.eye);
+    }
+  } else if (flow) {
+    if (state.cut) overlay.sectionProfile(currents, model, j, sliceZ(j) + 0.15, Math.min(1.5, sc));
+    else {
+      if (state.flowBottom) overlay.layer(currents, model, 0, sc, state.flowSurface);
+      if (state.flowSurface) overlay.layer(currents, model, 1, sc, false);
+    }
+  }
   if (state.section && !state.cut) overlay.sectionMarker(state.cutSlice, sc);
   renderer.setOverlay(overlay.data, overlay.n);
-  $('flow-legend').style.display = flow ? 'block' : 'none';
+  legendEl.style.display = flow ? 'block' : 'none';
+  if (flow) {
+    const key = `${state.flowNow}${state.cut}`;
+    if (legendEl.dataset.key !== key) {
+      legendEl.dataset.key = key;
+      legendEl.innerHTML = legendHtml();
+    }
+  }
 }
 
 function toggle(id: string, get: () => boolean, set: (v: boolean) => void, after?: () => void): void {
@@ -421,7 +471,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-toggle^="flow-"]').forEach((
     document.querySelectorAll<HTMLButtonElement>('[data-toggle="flow"]').forEach((t) => t.classList.toggle('active', state.flowSurface || state.flowBottom))
   )
 );
-$('flow-legend').textContent = `FLOW  ━▶ surface (cyan)  ━▶ near bed (orange)  · ${ARROW_M_PER_MS} m arrow = 1 m/s`;
+toggle('now', () => state.flowNow, (v) => (state.flowNow = v));
 syncSection();
 
 // Tap (no drag) on the scene picks the section under the finger.
@@ -523,7 +573,9 @@ function frame(now: number): void {
   renderer.render(cam, surface.data, spray, simTime, { on: state.cut, slice: state.cutSlice, poly });
   updateReadout(now);
   if (state.section) {
-    sectionPanel.draw(model, state.cutSlice, poly, sectionOnsets[state.cutSlice], state.flowSurface || state.flowBottom ? currents : null);
+    const flow = state.flowSurface || state.flowBottom;
+    if (flow && state.flowNow) orbital.compute(surface, state.cutSlice);
+    sectionPanel.draw(model, state.cutSlice, poly, sectionOnsets[state.cutSlice], flow ? currents : null, flow && state.flowNow ? orbital : null);
   }
   frames++;
   if (now - fpsT > 1000) {

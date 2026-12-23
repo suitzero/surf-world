@@ -10,7 +10,7 @@
  * face glow turquoise when you look into the wave — the cue that makes a
  * plunging lip read as thin moving water.
  */
-import { LX, LZ } from './bathy.ts';
+import { LX, LZ, PIER_DECK_Y, PIER_HALF_WIDTH } from './bathy.ts';
 import type { Bathymetry } from './bathy.ts';
 import { NU, STRIDE } from './surface.ts';
 import { NS, sliceZ } from './waves.ts';
@@ -133,6 +133,16 @@ void main() {
   vec3 rock = mix(vec3(0.30, 0.30, 0.26), vec3(0.45, 0.42, 0.33), fbm(vP.xz * 1.3));
   rock = mix(rock, vec3(0.25, 0.36, 0.25), smoothstep(0.55, 0.8, fbm(vP.xz * 0.4 + 3.0)) * 0.6);
   vec3 alb = mix(sand, rock, clamp(vRock, 0.0, 1.0));
+  // aRock > 1.5 marks built parts: 2 = timber, 3 = armour stone.
+  bool built = vRock > 1.5;
+  if (built) {
+    float grain = noise(vec2((vP.x + vP.y) * 6.0, vP.z * 2.0));
+    vec3 timber = mix(vec3(0.36, 0.26, 0.17), vec3(0.52, 0.40, 0.27), grain);
+    vec3 stone = mix(vec3(0.36, 0.35, 0.33), vec3(0.58, 0.56, 0.52), fbm(vP.xz * 1.7 + vP.y));
+    alb = vRock > 2.5 ? stone : timber;
+    // Weed and wet band around the waterline.
+    alb = mix(alb, vec3(0.13, 0.17, 0.10), 0.75 * (1.0 - smoothstep(0.2, 1.4, vP.y)));
+  }
   float dif = max(dot(N, uSun), 0.0) * 0.8 + 0.3;
   vec3 c = alb * dif;
   if (depth > 0.0) {
@@ -144,7 +154,7 @@ void main() {
   } else {
     c *= 1.08; // dry sand
   }
-  if (uDepthColor > 0.5 && depth > 0.0) {
+  if (uDepthColor > 0.5 && depth > 0.0 && !built) {
     // Depth colour map: red (awash) -> yellow -> green -> blue (deep).
     vec3 pal;
     if (depth < 1.0) pal = mix(vec3(0.95, 0.25, 0.18), vec3(1.0, 0.55, 0.15), depth);
@@ -155,7 +165,7 @@ void main() {
     c = pal * (0.55 + 0.55 * max(dot(N, uSun), 0.0));
   }
   // Depth contours every 1 m (5 m bold), only under water.
-  if (uContours > 0.5 && depth > 0.05) {
+  if (uContours > 0.5 && depth > 0.05 && !built) {
     float w = fwidth(depth);
     float f = abs(fract(depth + 0.5) - 0.5) / max(w, 1e-4);
     float line = 1.0 - smoothstep(0.5, 1.5, f);
@@ -165,7 +175,7 @@ void main() {
   }
   // Break-zone map: where crests have started to break.
   vec2 uv = vec2(vP.x / uDomain.x, vP.z / uDomain.y);
-  if (uBreakOn > 0.5 && uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
+  if (uBreakOn > 0.5 && !built && uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
     vec4 b = texture(uBreak, uv);
     float a = clamp(b.r * 1.4, 0.0, 0.85);
     vec3 bc = mix(vec3(1.0, 0.85, 0.2), vec3(1.0, 0.2, 0.35), b.g);
@@ -584,11 +594,18 @@ export class StudioRenderer {
         idx[k++] = a + 1; idx[k++] = a + nx; idx[k++] = a + nx + 1;
       }
     this.buildSkirt(bedAt);
+    const extra = structureMesh(b); // box triangles, same vertex layout
+    const allPos = new Float32Array(pos.length + extra.length);
+    allPos.set(pos);
+    allPos.set(extra, pos.length);
+    const allIdx = new Uint32Array(idx.length + extra.length / 7);
+    allIdx.set(idx);
+    for (let q = 0; q < extra.length / 7; q++) allIdx[idx.length + q] = nx * nz + q;
     if (!this.bedVao) this.bedVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.bedVao);
     const vb = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, vb);
-    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, allPos, gl.STATIC_DRAW);
     const p = this.bedProg;
     const ap = gl.getAttribLocation(p, 'aPos');
     const an = gl.getAttribLocation(p, 'aNrm');
@@ -601,8 +618,8 @@ export class StudioRenderer {
     gl.vertexAttribPointer(ar, 1, gl.FLOAT, false, 28, 24);
     const ib = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
-    this.bedCount = idx.length;
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, allIdx, gl.STATIC_DRAW);
+    this.bedCount = allIdx.length;
     gl.bindVertexArray(null);
     this.breakMap.fill(0);
     this.breakDirty = true;
@@ -890,6 +907,69 @@ export class StudioRenderer {
     gl.stencilMask(0xff);
     gl.disable(gl.STENCIL_TEST);
   }
+}
+
+/** Pier deck + piles, or the jetty's armour stones, as lit boxes. */
+function structureMesh(b: Bathymetry): number[] {
+  const out: number[] = [];
+  const st = b.structure;
+  if (!st) return out;
+  // Box with half-sizes h, yawed then tilted about its centre.
+  const box = (c: number[], h: number[], mat: number, yaw = 0, tilt = 0) => {
+    const [cy, sy, ct, sn] = [Math.cos(yaw), Math.sin(yaw), Math.cos(tilt), Math.sin(tilt)];
+    const rot = (p: number[]) => {
+      const x = p[0] * ct - p[1] * sn;
+      const y = p[0] * sn + p[1] * ct;
+      return [x * cy - p[2] * sy, y, x * sy + p[2] * cy];
+    };
+    for (let a = 0; a < 3; a++)
+      for (const s of [-1, 1]) {
+        const n = [0, 0, 0];
+        n[a] = s;
+        const rn = rot(n);
+        const u = (a + 1) % 3;
+        const v = (a + 2) % 3;
+        for (const [p, q] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) {
+          const l = [0, 0, 0];
+          l[a] = s * h[a];
+          l[u] = p * h[u];
+          l[v] = q * h[v];
+          const r = rot(l);
+          out.push(c[0] + r[0], c[1] + r[1], c[2] + r[2], rn[0], rn[1], rn[2], mat);
+        }
+      }
+  };
+  if (st.kind === 'pier') {
+    const mid = (st.tipX + st.endX) / 2;
+    const half = (st.endX - st.tipX) / 2;
+    const y = PIER_DECK_Y;
+    box([mid, y, st.z], [half, 0.2, PIER_HALF_WIDTH], 2);
+    for (const s of [-1, 1]) box([mid, y + 1.1, st.z + s * (PIER_HALF_WIDTH - 0.1)], [half, 0.06, 0.06], 2);
+    for (let x = st.tipX; x <= st.endX; x += 4)
+      for (const s of [-1, 1]) box([x, y + 0.6, st.z + s * (PIER_HALF_WIDTH - 0.1)], [0.07, 0.55, 0.07], 2);
+    for (const p of st.piles) {
+      const foot = b.bed(p.x, p.z) - 0.5;
+      box([p.x, (foot + y) / 2, p.z], [0.28, (y - foot) / 2, 0.28], 2);
+      if (p.z < st.z) box([p.x, y - 0.5, st.z], [0.2, 0.3, PIER_HALF_WIDTH], 2); // cross-beam
+    }
+    return out;
+  }
+  let seed = 11;
+  const rnd = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  for (let x = st.tipX - 9; x < st.endX + 4; x += 1.7)
+    for (let e = -10; e <= 10; e += 1.8) {
+      const px = x + (rnd() - 0.5) * 1.2;
+      const pz = st.z + e + (rnd() - 0.5) * 1.2;
+      const s = 0.65 + 0.55 * rnd();
+      const yaw = rnd() * 3.14;
+      const tilt = (rnd() - 0.5) * 1.2;
+      if (b.rock(px, pz) < 0.5) continue;
+      box([px, b.bed(px, pz), pz], [s, s * 0.75, s * 0.9], 3, yaw, tilt);
+    }
+  return out;
 }
 
 function normalize3(v: number[]): number[] {

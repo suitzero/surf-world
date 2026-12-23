@@ -272,6 +272,26 @@ export class SurfaceBuilder {
         d[o + 8] = d[o + 1] - model.table.bed(j, d[o]);
       }
     }
+    // Water thrown up where a crest hits the rocks or a pile.
+    const sp = model.splashes;
+    if (spray) {
+      for (let k = 0; k < sp.length; k += 3) {
+        const H = sp[k + 2];
+        const n = Math.round(6 + 22 * H);
+        for (let q = 0; q < n; q++) {
+          spray.emit(
+            sp[k] + (this.rand() - 0.7) * 2 * H,
+            0.3 * H,
+            sp[k + 1] + (this.rand() - 0.5) * 2.5,
+            (this.rand() - 0.75) * 3,
+            (3 + 5.5 * this.rand()) * Math.sqrt(H),
+            (this.rand() - 0.5) * 3,
+            1
+          );
+        }
+      }
+    }
+    sp.length = 0;
     this.computeNormals();
   }
 
