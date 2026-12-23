@@ -1,0 +1,53 @@
+; Metres. x runs to the beach, y is up (0 = still water), z along the shore.
+; Yellow = sand, gray = rock, brown = timber above the water.
+
+; Ground that passes through height y at x and climbs `rise` per metre toward the beach.
+(define (ground x y rise)
+  (translate :offset [x y 0] (plane :normal [(- rise) 1 0])))
+
+(define wall-z 70)
+; Pile of stones: flat crest 2.5 m up, sides 1 : 1.5, and the same slope at the tip.
+(define (side dir)
+  (translate :offset [0 2.5 (+ wall-z (* 3 dir))] (plane :normal [0 1 (* dir (/ 1 1.5))])))
+(define stones
+  (intersect
+    (side 1)
+    (side -1)
+    (translate :offset [0 2.5 0] (plane))
+    (translate :offset [151 2.5 0] (plane :normal [(/ -1 1.5) 1 0]))
+    (translate :offset [246 0 0] (plane :normal [1 0 0]))))
+
+; The current piles sand up on the exposed side only: a beach that steps out, and a bank.
+(define (exposed sand)
+  (intersect sand (translate :offset [0 0 wall-z] (plane :normal [0 0 -1]))))
+(define fillet
+  (exposed (translate :offset [224 0 wall-z] (plane :normal [(/ -1 12) 1 (/ 0.17 12)]))))
+(define bank
+  (translate :offset [136 -2.2 104]
+    (intersect
+      (plane :normal [-0.13 1 0.0715])
+      (plane :normal [-0.13 1 -0.2])
+      (plane :normal [0.05 1 0.004]))))
+; Trench scoured along the stones, where the rip runs out.
+(define trench
+  (translate :offset [150 -5.6 87]
+    (intersect (plane :normal [0.0415 -1 0.16]) (plane :normal [0.0415 -1 -0.16])
+      (plane :normal [-1 0 0] :offset -30) (plane :normal [1 0 0] :offset -70))))
+
+(define seabed
+  (union
+    (material :color "yellow"
+      (smooth-union :k 0.3
+        (subtract
+          (union
+            (intersect (ground 0 -10 0.0415) (ground 110 -5.435 0.03))   ; starved side: deeper
+            (exposed (ground 0 -10 0.0415)))
+          trench)
+        (ground 240 0 (/ 1 12))
+        fillet
+        bank))
+    (material :color "dark-gray" stones)))
+
+(scene
+  (camera :position [-14 12 17] :fov 50)
+  (scale :factor 0.1 (translate :offset [-150 0 -100] seabed)))

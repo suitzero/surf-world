@@ -1,0 +1,16 @@
+; Metres. x runs to the beach, y is up (0 = still water), z along the shore.
+; Yellow = sand, gray = rock, brown = timber above the water.
+
+; Ground that passes through height y at x and climbs `rise` per metre toward the beach.
+(define (ground x y rise)
+  (translate :offset [x y 0] (plane :normal [(- rise) 1 0])))
+
+(define seabed
+  (material :color "yellow"
+    (union
+      (ground 0 -10 0.0275)        ; deep almost to the sand
+      (ground 236 0 (/ 1 8)))))    ; then a steep face
+
+(scene
+  (camera :position [-14 12 17] :fov 50)
+  (scale :factor 0.1 (translate :offset [-150 0 -100] seabed)))

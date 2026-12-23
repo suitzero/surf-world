@@ -7,7 +7,7 @@
  *    water, the live water surface, where waves broke on this section, and
  *    the cross-shore current at the bed and at the surface.
  */
-import { LX, PIER_DECK_Y, PIER_HALF_WIDTH } from './bathy.ts';
+import { LX } from './bathy.ts';
 import type { CurrentField } from './currents.ts';
 import type { OrbitalField } from './orbital.ts';
 import { DU, NU, STRIDE, U0 } from './surface.ts';
@@ -454,10 +454,10 @@ export class SectionPanel {
     }
     // Pier deck and piles, when the section runs along it.
     const st = model.bathy.structure;
-    if (st?.kind === 'pier' && Math.abs(sliceZ(j) - st.z) < PIER_HALF_WIDTH + 1) {
+    if (st?.kind === 'pier' && Math.abs(sliceZ(j) - st.z) < st.halfWidth + 1) {
       g.strokeStyle = g.fillStyle = '#b08a5c';
       g.lineWidth = 1.5;
-      const yd = sy(Math.min(yTop - 0.4, PIER_DECK_Y));
+      const yd = sy(Math.min(yTop - 0.4, st.deckY));
       g.fillRect(sx(st.tipX), yd - 2, sx(st.endX) - sx(st.tipX), 4);
       for (const p of st.piles) {
         if (p.z > st.z) continue;

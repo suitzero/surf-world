@@ -75,6 +75,16 @@ the bathymetry decides, and draw the shape with a proper breaking-wave model.
   rubble ~0.5, smooth wall ~1). Heights add where it crosses an incoming
   crest, so the peak jacks up beside the wall and breaks first; one wave
   later it meets the next crest further along (shorter period = closer).
+- **Terrains are GFL programs** (`src/lab/studio/breaks/*.gfl`, language:
+  [suitzero/gfl](https://github.com/suitzero/gfl)). `terrain.ts` compiles one
+  and bakes the top of the solid into the heightfield everything else reads.
+  Metres, x toward the beach, y up from still water, z along the shore; gray =
+  rock, brown = timber, other colours = sand. Rock that stands out of the water
+  and joins the beach is recognised as a jetty and reflects according to its own
+  side slope; timber posts are recognised as a pier. **CODE** opens the program:
+  edit it and the waves follow, errors name line and column, and the program
+  can be shared as a link or opened in the GFL playground.
+  `src/gfl/` is a copy of the language core (`scripts/sync-gfl.sh` updates it).
 - Terrains: gentle beach, sandbar with rip, reef A-frame, point, slab,
   shorebreak, jetty, wedge, pier. Slow-mo, swell height/period/direction, sets.
 - Verification: `tests/studio.test.ts` (breaker type and peel follow the

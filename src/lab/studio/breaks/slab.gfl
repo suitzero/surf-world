@@ -1,0 +1,21 @@
+; Metres. x runs to the beach, y is up (0 = still water), z along the shore.
+; Yellow = sand, gray = rock, brown = timber above the water.
+
+; Ground that passes through height y at x and climbs `rise` per metre toward the beach.
+(define (ground x y rise)
+  (translate :offset [x y 0] (plane :normal [(- rise) 1 0])))
+
+; A round rock shelf rising out of 13 m of water, 0.8 m under the surface on top.
+(define shelf
+  (intersect
+    (sphere :radius 85 :center [224 -12 100])
+    (translate :offset [0 -0.8 0] (plane))))
+
+(define seabed
+  (union
+    (material :color "yellow" (union (plane :offset 13) (ground 236 0 (/ 1 12))))
+    (material :color "dark-gray" shelf)))
+
+(scene
+  (camera :position [-14 12 17] :fov 50)
+  (scale :factor 0.1 (translate :offset [-150 0 -100] seabed)))

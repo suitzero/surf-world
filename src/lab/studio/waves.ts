@@ -535,6 +535,10 @@ export class WaveModel {
    * dir = +1 if that section is peeling toward +z, -1 toward -z.
    */
   activeCurl(): { x: number; z: number; H: number; dir: number; slope: number } | null {
+    // Beside a smooth wall the wedge is what to watch: not the lee side, and not
+    // the far end of an oblique swell, which breaks on its own.
+    const st0 = this.bathy.structure;
+    const wedge = st0?.reflect?.a === 1 ? st0 : null;
     for (let w = this.waves.length - 1; w >= 0; w--) {
       const wave = this.waves[w];
       if (!wave.alive || wave.reflected) continue;
@@ -554,6 +558,7 @@ export class WaveModel {
       for (let j = 0; j < NS; j++) {
         const st = wave.st[j];
         if (wave.dead[j] || this.onRocks[j] || st < 1.3 || st > 2.0) continue;
+        if (wedge && (sliceZ(j) < wedge.z || sliceZ(j) > wedge.z + 50)) continue;
         const far = Math.abs(j - peak) * (this.bathy.structure?.reflect ? -1 : 1); // a wedge is best at its peak
         const score = far + (wave.H[j] + wave.boost[j]) * 2 + (j > peak ? 0.5 : 0);
         if (score > bestScore) {
@@ -562,9 +567,12 @@ export class WaveModel {
         }
       }
       if (best < 0) continue;
-      const jl = Math.max(0, best - 3);
-      const jr = Math.min(NS - 1, best + 3);
-      const slope = (wave.xc[jr] - wave.xc[jl]) / ((jr - jl) * SLICE_DZ);
+      // Crest direction from live neighbours only: across the rocks it would be nonsense.
+      let jl = best;
+      let jr = best;
+      while (jl > 0 && best - jl < 3 && !wave.dead[jl - 1] && !this.onRocks[jl - 1]) jl--;
+      while (jr < NS - 1 && jr - best < 3 && !wave.dead[jr + 1] && !this.onRocks[jr + 1]) jr++;
+      const slope = (wave.xc[jr] - wave.xc[jl]) / (Math.max(1, jr - jl) * SLICE_DZ);
       // Beside a wall look from the open side, never from behind the wall.
       const st = this.bathy.structure;
       const dir = st?.reflect ? (sliceZ(best) > st.z ? 1 : -1) : best >= peak ? 1 : -1;

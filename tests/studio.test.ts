@@ -42,7 +42,8 @@
  *     than the wall; the reflection-free side has no reflected wave.
  */
 import { describe, expect, it } from 'vitest';
-import { makeBathymetry } from '../src/lab/studio/bathy.ts';
+import { PRESETS, makeBathymetry } from '../src/lab/studio/bathy.ts';
+import { compileTerrain } from '../src/lab/studio/terrain.ts';
 import type { StudioPreset } from '../src/lab/studio/bathy.ts';
 import { FRONT_END_X, N_CTRL, evalFront, frontControls } from '../src/lab/studio/profile.ts';
 import { CurrentField } from '../src/lab/studio/currents.ts';
@@ -331,6 +332,29 @@ describe('Wave Studio structures', () => {
     expect(max(exposed) / max(lee)).toBeGreaterThan(1.15);
     expect(m.splashes.length).toBeGreaterThan(0);
     expect(u).toBeLessThan(-0.2);
+  });
+
+  it('(o) GFL: a program becomes the bed it describes, and bad ones say where they fail', () => {
+    const wrap = (body: string) => `(scene (scale :factor 0.1 (translate :offset [-150 0 -100] ${body})))`;
+    const slope = '(translate :offset [236 0 0] (plane :normal [-0.05 1 0]))';
+    const t = compileTerrain(wrap(`(union (material :color "yellow" ${slope}) (material :color "dark-gray" (translate :offset [150 -4 100] (box :size [6 3 6]))))`));
+    expect(t.bed(40, 20)).toBeCloseTo((40 - 236) * 0.05, 1);
+    expect(t.bed(150, 100)).toBeCloseTo(-1, 1);
+    expect(t.rock(150, 100)).toBeGreaterThan(0.9);
+    expect(t.rock(40, 20)).toBe(0);
+    expect(t.structure).toBeUndefined();
+    // Walls and piers are read off the geometry.
+    const wall = compileTerrain(wrap(`(union ${slope} (material :color "light-gray" (translate :offset [190 -3 60] (box :size [60 6 3]))))`)).structure!;
+    expect(wall.kind).toBe('jetty');
+    expect(Math.abs(wall.z - 60)).toBeLessThan(1.6);
+    expect(Math.abs(wall.tipX - 130)).toBeLessThan(2);
+    expect(wall.reflect!.tan).toBeGreaterThan(1.5);
+    const pier = makeBathymetry('pier');
+    expect(pier.structure!.piles.length).toBe(32);
+    expect(pier.bed(126, 97)).toBeLessThan(-4); // timber is not seabed
+    expect(() => compileTerrain(wrap('(union\n (plan))'))).toThrow(/plan.*line 2/s);
+    expect(() => compileTerrain(wrap('(sphere :radius 5)'))).toThrow(/No ground under/);
+    for (const p of PRESETS) expect(makeBathymetry(p.id).bed(290, 100)).toBeGreaterThan(0);
   });
 
   it('(m) pier: waves pass, the banks break first, rip under the deck', () => {

@@ -1,0 +1,22 @@
+; Metres. x runs to the beach, y is up (0 = still water), z along the shore.
+; Yellow = sand, gray = rock, brown = timber above the water.
+
+; Ground that passes through height y at x and climbs `rise` per metre toward the beach.
+(define (ground x y rise)
+  (translate :offset [x y 0] (plane :normal [(- rise) 1 0])))
+
+; Ledge at an angle to the swell: the outer end (small z) catches the wave first.
+(define ledge
+  (intersect
+    (translate :offset [64 -10 0] (plane :normal [-0.8 1 0.6]))
+    (translate :offset [0 -1.4 0] (plane))
+    (translate :offset [216 0 0] (plane :normal [1 0 0]))))
+
+(define seabed
+  (union
+    (material :color "yellow" (union (plane :offset 10) (ground 236 0 (/ 1 12))))
+    (material :color "dark-gray" ledge)))
+
+(scene
+  (camera :position [-14 12 17] :fov 50)
+  (scale :factor 0.1 (translate :offset [-150 0 -100] seabed)))

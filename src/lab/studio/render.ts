@@ -10,7 +10,7 @@
  * face glow turquoise when you look into the wave — the cue that makes a
  * plunging lip read as thin moving water.
  */
-import { LX, LZ, PIER_DECK_Y, PIER_HALF_WIDTH } from './bathy.ts';
+import { LX, LZ } from './bathy.ts';
 import type { Bathymetry } from './bathy.ts';
 import { NU, STRIDE } from './surface.ts';
 import { NS, sliceZ } from './waves.ts';
@@ -909,19 +909,19 @@ export class StudioRenderer {
   }
 }
 
-/** Pier deck + piles, or the jetty's armour stones, as lit boxes. */
+/** Timber beams, and the blocks or stones a jetty is built of, as lit boxes. */
 function structureMesh(b: Bathymetry): number[] {
   const out: number[] = [];
-  const st = b.structure;
-  if (!st) return out;
   // Box with half-sizes h, yawed then tilted about its centre.
   const box = (c: number[], h: number[], mat: number, yaw = 0, tilt = 0) => {
     const [cy, sy, ct, sn] = [Math.cos(yaw), Math.sin(yaw), Math.cos(tilt), Math.sin(tilt)];
-    const rot = (p: number[]) => {
+    solid(c, h, mat, (p) => {
       const x = p[0] * ct - p[1] * sn;
       const y = p[0] * sn + p[1] * ct;
       return [x * cy - p[2] * sy, y, x * sy + p[2] * cy];
-    };
+    });
+  };
+  const solid = (c: number[], h: number[], mat: number, rot: (p: number[]) => number[]) => {
     for (let a = 0; a < 3; a++)
       for (const s of [-1, 1]) {
         const n = [0, 0, 0];
@@ -939,25 +939,18 @@ function structureMesh(b: Bathymetry): number[] {
         }
       }
   };
-  if (st.kind === 'pier') {
-    const mid = (st.tipX + st.endX) / 2;
-    const half = (st.endX - st.tipX) / 2;
-    const y = PIER_DECK_Y;
-    box([mid, y, st.z], [half, 0.2, PIER_HALF_WIDTH], 2);
-    for (const s of [-1, 1]) box([mid, y + 1.1, st.z + s * (PIER_HALF_WIDTH - 0.1)], [half, 0.06, 0.06], 2);
-    for (let x = st.tipX; x <= st.endX; x += 4)
-      for (const s of [-1, 1]) box([x, y + 0.6, st.z + s * (PIER_HALF_WIDTH - 0.1)], [0.07, 0.55, 0.07], 2);
-    for (const p of st.piles) {
-      const foot = b.bed(p.x, p.z) - 0.5;
-      box([p.x, (foot + y) / 2, p.z], [0.28, (y - foot) / 2, 0.28], 2);
-      if (p.z < st.z) box([p.x, y - 0.5, st.z], [0.2, 0.3, PIER_HALF_WIDTH], 2); // cross-beam
-    }
-    return out;
-  }
+  for (const { c, h, axes } of b.beams) solid(c, h, 2, (p) => [0, 1, 2].map((a) => axes[0][a] * p[0] + axes[1][a] * p[1] + axes[2][a] * p[2]));
+  const st = b.structure;
+  if (st?.kind !== 'jetty') return out;
   if (st.footprint < 8) {
-    // Smooth wall: cast blocks end to end.
-    for (let x = st.tipX - 1; x < st.endX + 6; x += 6) box([x + 2.9, -2.2, st.z], [2.95, 5.6, 4.3], 3);
-    box([(st.tipX + st.endX) / 2 + 2, 3.55, st.z], [(st.endX - st.tipX) / 2 + 3, 0.18, 3.2], 3);
+    // Smooth wall: cast blocks end to end around a core that closes the joints.
+    const mid = (st.tipX + st.endX) / 2;
+    const top = b.bed(mid, st.z) + 0.4;
+    const half = st.footprint + 0.25;
+    const h = (top + 7.8) / 2;
+    for (let x = st.tipX - 1; x < st.endX + 6; x += 6) box([x + 2.9, top - h, st.z], [2.95, h, half], 3);
+    box([mid + 2.5, top - h - 0.1, st.z], [(st.endX - st.tipX) / 2 + 3.3, h, half - 0.1], 3);
+    box([mid + 2, top + 0.15, st.z], [(st.endX - st.tipX) / 2 + 3, 0.18, half * 0.75], 3);
     return out;
   }
   let seed = 11;

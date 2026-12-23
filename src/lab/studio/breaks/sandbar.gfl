@@ -1,0 +1,34 @@
+; Metres. x runs to the beach, y is up (0 = still water), z along the shore.
+; Yellow = sand, gray = rock, brown = timber above the water.
+
+; Ground that passes through height y at x and climbs `rise` per metre toward the beach.
+(define (ground x y rise)
+  (translate :offset [x y 0] (plane :normal [(- rise) 1 0])))
+
+; One side of a bar's nose: climbs shoreward, and its edge sweeps back by `sweep` per metre along z.
+(define (nose sweep)
+  (plane :normal [-0.16 1 (* 0.16 sweep)]))
+; The bar behind it: slopes down toward the beach and away from the peak.
+(define (tail drop)
+  (plane :normal [0.09 1 drop]))
+(define (horn z)
+  (translate :offset [138 -1.5 z]
+    (intersect (nose 1.1) (nose -1.1) (tail 0.03) (tail -0.03))))
+
+; The gap at z = 100, dug by the water running back out.
+(define rip-channel
+  (translate :offset [150 -5.1 100]
+    (intersect (plane :normal [0.0415 -1 0.16]) (plane :normal [0.0415 -1 -0.16])
+      (plane :normal [-1 0 0] :offset -45) (plane :normal [1 0 0] :offset -45))))
+
+(define seabed
+  (material :color "yellow"
+    (union
+      (subtract
+        (smooth-union :k 0.3 (ground 0 -10 0.0415) (horn 50) (horn 150))   ; two peaks
+        rip-channel)
+      (ground 236 0 (/ 1 12)))))
+
+(scene
+  (camera :position [-14 12 17] :fov 50)
+  (scale :factor 0.1 (translate :offset [-150 0 -100] seabed)))

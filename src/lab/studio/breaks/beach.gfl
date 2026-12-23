@@ -1,0 +1,22 @@
+; Metres. x runs to the beach, y is up (0 = still water), z along the shore.
+; Yellow = sand, gray = rock, brown = timber above the water.
+
+; Ground that passes through height y at x and climbs `rise` per metre toward the beach.
+(define (ground x y rise)
+  (translate :offset [x y 0] (plane :normal [(- rise) 1 0])))
+
+; A low sand bank: the top of a very big ball, highest point at [x y z].
+(define (bank x y z)
+  (sphere :radius 900 :center [x (- y 900) z]))
+
+(define seabed
+  (material :color "yellow"
+    (smooth-union :k 0.4
+      (ground 0 -10 0.0415)
+      (ground 236 0 (/ 1 12))
+      (bank 165 -2.9 20)
+      (bank 165 -2.9 150))))
+
+(scene
+  (camera :position [-14 12 17] :fov 50)
+  (scale :factor 0.1 (translate :offset [-150 0 -100] seabed)))

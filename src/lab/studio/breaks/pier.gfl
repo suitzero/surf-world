@@ -1,0 +1,48 @@
+; Metres. x runs to the beach, y is up (0 = still water), z along the shore.
+; Yellow = sand, gray = rock, brown = timber above the water.
+
+; Ground that passes through height y at x and climbs `rise` per metre toward the beach.
+(define (ground x y rise)
+  (translate :offset [x y 0] (plane :normal [(- rise) 1 0])))
+
+; A pier lets waves through: timber is not part of the seabed.
+(define piles
+  (translate :offset [126 0 0]
+    (repeat :count 16 :axis [1 0 0] :spacing 8
+      (union
+        (translate :offset [0 0 97] (box :size [0.28 6 0.28]))
+        (translate :offset [0 0 103] (box :size [0.28 6 0.28]))
+        (translate :offset [0 5.5 100] (box :size [0.2 0.3 4]))))))
+(define deck
+  (translate :offset [188 6 100]
+    (union
+      (box :size [64 0.2 4])
+      (translate :offset [0 1.1 3.9] (box :size [64 0.06 0.06]))
+      (translate :offset [0 1.1 -3.9] (box :size [64 0.06 0.06])))))
+
+; Sand collects beside the piles and is scoured out under the deck.
+(define (bank z)
+  (translate :offset [142 -2.2 z]
+    (intersect
+      (plane :normal [-0.13 1 0.065])
+      (plane :normal [-0.13 1 -0.065])
+      (plane :normal [0.05 1 0.022])
+      (plane :normal [0.05 1 -0.022]))))
+(define trench
+  (translate :offset [150 -4.8 100]
+    (intersect (plane :normal [0.0415 -1 0.14]) (plane :normal [0.0415 -1 -0.14])
+      (plane :normal [-1 0 0] :offset -35) (plane :normal [1 0 0] :offset -68))))
+
+(define seabed
+  (union
+    (material :color "yellow"
+      (union
+        (subtract
+          (smooth-union :k 0.3 (ground 0 -10 0.0415) (bank 72) (bank 128))
+          trench)
+        (ground 236 0 (/ 1 12))))
+    (material :color "brown" (union piles deck))))
+
+(scene
+  (camera :position [-14 12 17] :fov 50)
+  (scale :factor 0.1 (translate :offset [-150 0 -100] seabed)))

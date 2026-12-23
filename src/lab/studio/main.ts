@@ -2,8 +2,10 @@
  * Wave Studio page wiring: preset + swell controls, camera presets
  * (side cut / front / top / lineup) with orbit, slow motion, readouts.
  */
-import { LX, LZ, PRESETS, makeBathymetry } from './bathy.ts';
-import type { StudioPreset } from './bathy.ts';
+import { BREAKS, LX, LZ, PRESETS } from './bathy.ts';
+import type { StudioPreset, StudioTerrain } from './bathy.ts';
+import { compileTerrain } from './terrain.ts';
+import { decodeShared, encodeShared } from '../../gfl/share.ts';
 import { CurrentField } from './currents.ts';
 import { OrbitalField } from './orbital.ts';
 import { ARROW_M_PER_MS, NOW_M_PER_MS, OverlayBuilder, SectionPanel } from './overlay.ts';
@@ -29,8 +31,13 @@ const params = new URLSearchParams(location.search);
 function presetDir(id: string | null): number {
   return PRESETS.find((p) => p.id === id)?.dir ?? 0;
 }
+// A link can carry its own terrain: studio.html#code=... (same format as the GFL playground).
+const shared = decodeShared(location.hash.slice(1));
+const asked = PRESETS.find((p) => p.id === params.get('preset'))?.id ?? 'reef';
 const state = {
-  preset: (params.get('preset') as StudioPreset) || 'reef',
+  preset: (shared !== null ? 'custom' : asked) as StudioTerrain,
+  /** GFL source of the terrain on screen. */
+  code: shared ?? BREAKS[asked],
   height: Number(params.get('h') ?? 1.8),
   period: Number(params.get('t') ?? 12),
   dir: Number(params.get('dir') ?? presetDir(params.get('preset'))),
@@ -75,7 +82,7 @@ function stepSim(dt: number): void {
 }
 
 function rebuild(): void {
-  const bathy = makeBathymetry(state.preset);
+  const bathy = compileTerrain(state.code);
   model = new WaveModel(
     bathy,
     { heightM: state.height, periodS: state.period, directionDeg: state.dir, sets: state.sets },
@@ -96,7 +103,7 @@ function rebuild(): void {
   }
   drainOnsets();
   model.splashes.length = 0;
-  $('preset-note').textContent = PRESETS.find((p) => p.id === state.preset)?.note ?? '';
+  $('preset-note').textContent = PRESETS.find((p) => p.id === state.preset)?.note ?? 'your own terrain, written in GFL';
 }
 
 // ---------------------------------------------------------------- camera
@@ -256,11 +263,22 @@ for (const p of PRESETS) {
   o.textContent = p.label;
   sel.appendChild(o);
 }
+const customOption = document.createElement('option');
+customOption.value = 'custom';
+customOption.textContent = 'Custom (your GFL)';
+customOption.hidden = state.preset !== 'custom';
+sel.appendChild(customOption);
 sel.value = state.preset;
 sel.addEventListener('change', () => {
   // Follow the spot's suggested swell angle unless the user has set their own.
   const own = state.dir !== presetDir(state.preset);
-  state.preset = sel.value as StudioPreset;
+  state.preset = sel.value as StudioTerrain;
+  if (state.preset !== 'custom') {
+    state.code = BREAKS[state.preset as StudioPreset];
+    customCode = null;
+    customOption.hidden = true;
+    showCode();
+  }
   if (!own) {
     state.dir = presetDir(state.preset);
     showDir();
@@ -354,6 +372,81 @@ playBtn.addEventListener('click', () => {
   playBtn.textContent = state.paused ? '▶' : '❚❚';
 });
 $('btn-panel').addEventListener('click', () => document.body.classList.toggle('panel-hidden'));
+
+// ---------------------------------------------------------------- terrain code
+
+const codeEl = $<HTMLTextAreaElement>('code-src');
+const codeMsg = $('code-msg');
+/** Last edited program; kept so that a bad edit never loses the terrain on screen. */
+let customCode: string | null = shared;
+
+function showCode(): void {
+  codeEl.value = state.code;
+  sayCode(null);
+}
+
+function sayCode(problem: string | null): void {
+  codeMsg.textContent = problem ?? describeTerrain();
+  codeMsg.classList.toggle('bad', problem !== null);
+}
+
+/** What the compiler made of the program, so a new wall or pier is confirmed at once. */
+function describeTerrain(): string {
+  const st = model?.bathy.structure;
+  if (!st) return 'ok · open seabed';
+  if (st.kind === 'pier') return `ok · pier with ${st.piles.length} piles at z ${st.z.toFixed(0)} m`;
+  const steep = st.footprint < 8 && (st.reflect?.b ?? 0) < 6;
+  return `ok · ${steep ? 'reflecting wall' : 'rock jetty'} at z ${st.z.toFixed(0)} m, from x ${st.tipX.toFixed(0)} m`;
+}
+
+function applyCode(): void {
+  const code = codeEl.value;
+  if (code === state.code) return sayCode(null);
+  try {
+    compileTerrain(code); // throws before anything on screen changes
+  } catch (e) {
+    return sayCode(e instanceof Error ? e.message : String(e));
+  }
+  state.code = customCode = code;
+  state.preset = 'custom';
+  customOption.hidden = false;
+  sel.value = 'custom';
+  rebuild();
+  sayCode(null);
+}
+
+let codeTimer = 0;
+codeEl.addEventListener('input', () => {
+  clearTimeout(codeTimer);
+  codeTimer = window.setTimeout(applyCode, 700);
+});
+codeEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    clearTimeout(codeTimer);
+    applyCode();
+  }
+});
+document.querySelectorAll<HTMLButtonElement>('[data-code]').forEach((b) =>
+  b.addEventListener('click', () => {
+    const open = document.body.classList.toggle('code-open');
+    document.querySelectorAll('[data-code]').forEach((x) => x.classList.toggle('active', open));
+    if (open && window.innerWidth <= 820) document.body.classList.add('panel-hidden');
+  })
+);
+$('code-link').addEventListener('click', async () => {
+  const url = `${location.origin}${location.pathname}?dir=${state.dir}&t=${state.period}&h=${state.height}#${encodeShared(state.code)}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    codeMsg.textContent = 'link copied';
+  } catch {
+    history.replaceState(null, '', url);
+    codeMsg.textContent = 'link is in the address bar';
+  }
+  codeMsg.classList.remove('bad');
+});
+$('code-play').addEventListener('click', () => {
+  window.open(`https://suitzero.github.io/gfl/playground.html#${encodeShared(state.code)}`, '_blank', 'noopener');
+});
 
 // ---------------------------------------------------------------- readout
 
@@ -586,7 +679,19 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
 }
 
-rebuild();
+try {
+  rebuild();
+  showCode();
+} catch (e) {
+  // A shared link with a broken program: say why, show the reef instead.
+  const why = e instanceof Error ? e.message : String(e);
+  state.preset = sel.value = 'reef';
+  state.code = BREAKS.reef;
+  rebuild();
+  codeEl.value = customCode ?? state.code;
+  sayCode(why);
+  document.body.classList.add('code-open');
+}
 setView(currentView, true);
 if (params.get('cut') === '1') {
   state.cut = true;

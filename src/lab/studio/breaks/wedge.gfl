@@ -1,0 +1,22 @@
+; Metres. x runs to the beach, y is up (0 = still water), z along the shore.
+; Yellow = sand, gray = rock, brown = timber above the water.
+
+; Ground that passes through height y at x and climbs `rise` per metre toward the beach.
+(define (ground x y rise)
+  (translate :offset [x y 0] (plane :normal [(- rise) 1 0])))
+
+; A smooth upright wall: the swell bounces off it and crosses the next part of itself.
+(define wall
+  (translate :offset [186 -5 40] (box :size [61 8 3.6])))
+
+(define seabed
+  (union
+    (material :color "yellow"
+      (union
+        (ground 0 -10 0.0328)
+        (ground 236 0 (/ 1 11))))
+    (material :color "light-gray" wall)))
+
+(scene
+  (camera :position [-14 12 17] :fov 50)
+  (scale :factor 0.1 (translate :offset [-150 0 -100] seabed)))
