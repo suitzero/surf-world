@@ -16,6 +16,8 @@
       .brand { font-weight: 700; letter-spacing: 1px; background: rgba(4, 24, 43, 0.7); padding: 6px 10px; border-radius: 6px; }
       button { background: rgba(4, 24, 43, 0.72); color: #dff3ff; border: 1px solid rgba(143, 216, 255, 0.35);
         padding: 6px 10px; font: inherit; border-radius: 6px; cursor: pointer; }
+      a.btn { background: rgba(4, 24, 43, 0.72); color: #ffd166; border: 1px solid rgba(143, 216, 255, 0.35);
+        padding: 6px 10px; border-radius: 6px; text-decoration: none; }
       button.active { background: #2a7ea6; border-color: #8fd8ff; }
       .panel { position: fixed; left: 8px; bottom: 8px; width: min(380px, calc(100vw - 16px)); background: rgba(4, 24, 43, 0.78);
         border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 8px; padding: 10px 12px; backdrop-filter: blur(6px); }
@@ -63,8 +65,9 @@
         .row { grid-template-columns: 74px 1fr 50px; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/studio-BCRzKyEo.js"></script>
+    <script type="module" crossorigin src="./assets/studio-Cr8RuSP2.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/prng-MTJuWSAa.js">
+    <link rel="modulepreload" crossorigin href="./assets/render-mHiWPiSW.js">
   </head>
   <body>
     <canvas id="cv"></canvas>
@@ -77,6 +80,7 @@
       <button data-toggle="section" type="button">SECTION</button>
       <button data-toggle="flow" type="button">FLOW</button>
       <button data-code type="button">CODE</button>
+      <a class="btn" href="why.html">왜 깨질까? ▶</a>
       <button id="btn-play" type="button">❚❚</button>
       <button id="btn-panel" type="button">☰</button>
     </div>
