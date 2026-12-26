@@ -65,6 +65,11 @@ the bathymetry decides, and draw the shape with a proper breaking-wave model.
   w = −c·∂η/∂x. Water ahead of the wave is sucked back to sea, climbs the
   face and is thrown shoreward with the lip; in the side cut arrows follow
   the face itself.
+- **Rip lanes** (`rips.ts`, green, with the surface arrows): the averaged
+  outflow is much slower than a wave's own back-and-forth, so it is hard to
+  see among the other arrows. The strongest outflows are followed through the
+  averaged field and drawn on their own, drifting at the speed of the water:
+  the easy way out beside a jetty, under a pier or between two bars.
 - **Jetty / pier**: the jetty is part of the bed, so crests end on the rocks
   (splash), the lee is sheltered (diffusion stands in for diffraction)
   and a rip runs out along the wall. The pier stands on open piles:

@@ -16,9 +16,13 @@
  *    rigid-lid projection enforces div(h U + Qw) = 0, so the depth-mean
  *    Eulerian current U contains the return flow (undertow) automatically.
  *  - Vertical structure (documented approximation): Lagrangian velocity at
- *    relative height s (0 bed, 1 surface) is U + (Qw / h) * 3 s^2. Its depth
- *    mean is U + Qw/h (mass conserved); at the surface the flow is
- *    shoreward, near the bed it is the offshore undertow.
+ *    relative height s (0 bed, 1 surface) is U + (Qw / h) * p(s), p with
+ *    depth mean 1 (mass conserved). Where waves break p = 3 s^2: the roller
+ *    carries the water in at the top, the undertow runs out below. Where they
+ *    pass unbroken p is the Stokes drift of linear theory, nearly uniform in
+ *    shallow water, so a channel runs out to sea at the surface too.
+ *  - Momentum is advected (first-order upwind): a rip keeps going past the
+ *    surf zone as a narrow jet instead of stopping where the push ends.
  *  - Quadratic bottom friction (rough reef rock > sand), small eddy
  *    viscosity. Offshore and both alongshore ends are open (the coast
  *    continues), the beach is a wall.
@@ -29,7 +33,7 @@
  */
 import { LX } from './bathy.ts';
 import type { WaveModel } from './waves.ts';
-import { G, NS, SLICE_DZ, crestSlope } from './waves.ts';
+import { G, NS, SLICE_DZ, crestSlope, waveNumber } from './waves.ts';
 
 export const CX0 = -10;
 export const CDX = 2;
@@ -43,7 +47,7 @@ const CF_PILES = 0.03;
 const NU_EDDY = 0.8;
 const H_MIN = 0.15;
 /** Gains that keep speeds in the observed range (see header). */
-const FORCE_GAIN = 0.5;
+const FORCE_GAIN = 0.65;
 const MASS_GAIN = 0.6;
 const SOR_ITERS = 32;
 
@@ -69,6 +73,20 @@ export class CurrentField {
   private impZ = new Float32Array(CNX * CNZ);
   private accQx = new Float32Array(CNX * CNZ);
   private accQz = new Float32Array(CNX * CNZ);
+  /** Shoreward flux seen in all / in broken waves, for the share that breaks. */
+  private accM = new Float32Array(CNX * CNZ);
+  private accB = new Float32Array(CNX * CNZ);
+  private qm = new Float32Array(CNX * CNZ);
+  private qb = new Float32Array(CNX * CNZ);
+  /** 2kh of the swell at each cell. */
+  private kh2 = new Float32Array(CNX * CNZ);
+  private khT = 0;
+  private U0 = new Float32Array((CNX + 1) * CNZ);
+  private V0 = new Float32Array(CNX * (CNZ + 1));
+  /** The last wave period of accumulated forcing, one entry per update. */
+  private past: { t: number; a: Float32Array[] }[] = [];
+  private pastT = 0;
+  private sums = Array.from({ length: 6 }, () => new Float64Array(CNX * CNZ));
   private accT = 0;
   private slope = new Float64Array(NS);
   /** Seconds of forcing seen. */
@@ -108,6 +126,11 @@ export class CurrentField {
   accumulate(model: WaveModel, dt: number): void {
     const T = model.swell.periodS;
     this.accT += dt;
+    if (T !== this.khT) {
+      this.khT = T;
+      const w = (2 * Math.PI) / T;
+      for (let k = 0; k < CNX * CNZ; k++) this.kh2[k] = 2 * waveNumber(w, Math.max(0.2, this.h[k])) * Math.max(0.2, this.h[k]);
+    }
     const sl = this.slope;
     const Wb = 6; // deposit band width around the crest (m)
     for (const w of model.waves) {
@@ -145,6 +168,8 @@ export class CurrentField {
           if (this.h[k] <= 0) continue;
           this.accQx[k] += qw * nx * dt;
           this.accQz[k] += qw * nz * dt;
+          this.accM[k] += qw * dt;
+          if (w.st[j] >= 1.2) this.accB[k] += qw * dt;
           if (acc > 0) {
             this.impX[k] += acc * nx * dt;
             this.impZ[k] += acc * nz * dt;
@@ -173,26 +198,45 @@ export class CurrentField {
     const { U, V, hu, hv, cf } = this;
     const NXF = CNX + 1;
     const N = CNX * CNZ;
-    const a = Math.min(1, dt / 12);
-    for (let k = 0; k < N; k++) {
-      this.qwx[k] += (this.accQx[k] / dtReal - this.qwx[k]) * a;
-      this.qwz[k] += (this.accQz[k] / dtReal - this.qwz[k]) * a;
-      this.accQx[k] = 0;
-      this.accQz[k] = 0;
+    // Average over exactly one wave period: the pulse of each passing crest
+    // drops out and only the steady push is left.
+    const acc = [this.accQx, this.accQz, this.accM, this.accB, this.impX, this.impZ];
+    const { past, sums } = this;
+    past.push({ t: dtReal, a: acc.map((f) => f.slice()) });
+    this.pastT += dtReal;
+    acc.forEach((f, n) => {
+      const sum = sums[n];
+      for (let k = 0; k < N; k++) sum[k] += f[k];
+      f.fill(0);
+    });
+    while (past.length > 1 && this.pastT - past[0].t > this.khT - 0.5 * dtReal) {
+      const old = past.shift()!;
+      this.pastT -= old.t;
+      old.a.forEach((f, n) => {
+        const sum = sums[n];
+        for (let k = 0; k < N; k++) sum[k] -= f[k];
+      });
     }
+    const [sx, sz, sm, sb, fx, fz] = sums;
+    for (let k = 0; k < N; k++) {
+      this.qwx[k] = sx[k] / this.pastT;
+      this.qwz[k] = sz[k] / this.pastT;
+      this.qm[k] = sm[k] / this.pastT;
+      this.qb[k] = sb[k] / this.pastT;
+    }
+    const push = dt / this.pastT;
+    this.advect(dt);
     // Forcing impulse onto interior faces.
     for (let j = 0; j < CNZ; j++)
       for (let i = 1; i < CNX; i++) {
         const f = j * NXF + i;
-        if (hu[f] > 0) U[f] += 0.5 * scale * (this.impX[j * CNX + i - 1] + this.impX[j * CNX + i]);
+        if (hu[f] > 0) U[f] += 0.5 * push * (fx[j * CNX + i - 1] + fx[j * CNX + i]);
       }
     for (let j = 1; j < CNZ; j++)
       for (let i = 0; i < CNX; i++) {
         const f = j * CNX + i;
-        if (hv[f] > 0) V[f] += 0.5 * scale * (this.impZ[(j - 1) * CNX + i] + this.impZ[f]);
+        if (hv[f] > 0) V[f] += 0.5 * push * (fz[(j - 1) * CNX + i] + fz[f]);
       }
-    this.impX.fill(0);
-    this.impZ.fill(0);
     // Eddy viscosity (explicit, sub-stepped) + implicit quadratic friction.
     const idx2 = 1 / (CDX * CDX);
     const idz2 = 1 / (SLICE_DZ * SLICE_DZ);
@@ -243,6 +287,50 @@ export class CurrentField {
         this.uc[k] = 0.5 * (U[j * NXF + i] + U[j * NXF + i + 1]);
         this.vc[k] = 0.5 * (V[k] + V[k + CNX]);
       }
+  }
+
+  /** u . grad u, first-order upwind; dry neighbours do not drag. */
+  private advect(dt: number): void {
+    const { U, V, U0, V0, hu, hv } = this;
+    const NXF = CNX + 1;
+    let top = 0.1;
+    for (let k = 0; k < U.length; k++) top = Math.max(top, Math.abs(U[k]) / CDX);
+    for (let k = 0; k < V.length; k++) top = Math.max(top, Math.abs(V[k]) / SLICE_DZ);
+    const sub = Math.max(1, Math.ceil(dt * top * 2.5));
+    const ax = dt / sub / CDX;
+    const az = dt / sub / SLICE_DZ;
+    for (let s = 0; s < sub; s++) {
+      U0.set(U);
+      V0.set(V);
+      for (let j = 0; j < CNZ; j++)
+        for (let i = 1; i < CNX; i++) {
+          const f = j * NXF + i;
+          if (hu[f] <= 0) continue;
+          const k = j * CNX + i;
+          const u = U0[f];
+          const v = 0.25 * (V0[k - 1] + V0[k] + V0[k - 1 + CNX] + V0[k + CNX]);
+          const fx = u > 0 ? f - 1 : f + 1;
+          const jz = v > 0 ? j - 1 : j + 1;
+          const fz = jz < 0 || jz >= CNZ ? f : jz * NXF + i;
+          const dx = hu[fx] > 0 ? u - U0[fx] : 0;
+          const dz = hu[fz] > 0 ? u - U0[fz] : 0;
+          U[f] = u - Math.abs(u) * ax * dx - Math.abs(v) * az * dz;
+        }
+      for (let j = 1; j < CNZ; j++)
+        for (let i = 0; i < CNX; i++) {
+          const f = j * CNX + i;
+          if (hv[f] <= 0) continue;
+          const g = j * NXF + i;
+          const v = V0[f];
+          const u = 0.25 * (U0[g] + U0[g + 1] + U0[g - NXF] + U0[g + 1 - NXF]);
+          const fz = v > 0 ? f - CNX : f + CNX;
+          const ix = u > 0 ? i - 1 : i + 1;
+          const fx = ix < 0 || ix >= CNX ? f : j * CNX + ix;
+          const dz = hv[fz] > 0 ? v - V0[fz] : 0;
+          const dx = hv[fx] > 0 ? v - V0[fx] : 0;
+          V[f] = v - Math.abs(v) * az * dz - Math.abs(u) * ax * dx;
+        }
+    }
   }
 
   /** Rigid-lid projection: div(h U + Qw) = 0 with P = 0 on open boundaries. */
@@ -334,7 +422,10 @@ export class CurrentField {
     if (ws <= 0) return false;
     const lerp = (arr: Float32Array) => (arr[k] * wa + arr[k + 1] * wb) / ws;
     const hh = Math.max(0.4, lerp(this.h));
-    const prof = 3 * s * s;
+    const qm = lerp(this.qm);
+    const broken = qm > 1e-6 ? Math.min(1, lerp(this.qb) / qm) : 0;
+    const k2 = Math.min(12, lerp(this.kh2));
+    const prof = broken * 3 * s * s + ((1 - broken) * k2 * Math.cosh(k2 * s)) / Math.sinh(k2);
     out[0] = lerp(this.uc) + (lerp(this.qwx) / hh) * prof;
     out[1] = lerp(this.vc) + (lerp(this.qwz) / hh) * prof;
     return true;

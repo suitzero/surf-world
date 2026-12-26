@@ -10,6 +10,7 @@
 import { LX } from './bathy.ts';
 import type { CurrentField } from './currents.ts';
 import type { OrbitalField } from './orbital.ts';
+import type { Lane } from './rips.ts';
 import { DU, NU, STRIDE, U0 } from './surface.ts';
 import type { SurfaceBuilder } from './surface.ts';
 import { NS, SLICE_DZ, sliceZ } from './waves.ts';
@@ -19,6 +20,7 @@ export const ARROW_M_PER_MS = 6; // arrow length (m) per 1 m/s
 
 const SURF_RGB = [0.45, 0.95, 1.0];
 const BED_RGB = [1.0, 0.55, 0.2];
+const RIP_RGB = [0.45, 1.0, 0.4];
 const RISE_RGB = [1.0, 0.95, 0.25];
 export const NOW_M_PER_MS = 2.6; // same, for the instantaneous flow (much faster)
 
@@ -126,6 +128,29 @@ export class OverlayBuilder {
         const k = Math.min(1, sp / 1.2);
         const c = [rgb[0] * (0.6 + 0.4 * k) + 0.4 * k * (1 - rgb[0]), rgb[1] * (0.6 + 0.4 * k), rgb[2] * (0.6 + 0.4 * k)];
         this.arrow([x - ux * L * 0.5, y, z - uz * L * 0.5], [ux, 0, uz], [-uz, 0, ux], L, 0.45 * scale, c, 0.55 + 0.4 * k);
+      }
+    }
+  }
+
+  /** Rip lanes: arrows that drift out to sea at the speed of the water. */
+  rips(lanes: Lane[], t: number, scale: number): void {
+    const every = 24; // seconds between arrows
+    for (const { pts } of lanes) {
+      const end = pts[pts.length - 1][2];
+      const step = pts[1][2];
+      for (let s = t % every; s < end; s += every) {
+        const i = Math.min(pts.length - 2, Math.floor(s / step));
+        const f = s / step - i;
+        const [p, q] = [pts[i], pts[i + 1]];
+        const dx = q[0] - p[0];
+        const dz = q[1] - p[1];
+        const l = Math.hypot(dx, dz);
+        if (l < 1e-6) continue;
+        const d = [dx / l, 0, dz / l];
+        const L = Math.min(11, Math.max(3.5, p[3] * every * 0.75));
+        const fade = Math.min(1, s / 10, (end - s) / 10);
+        const at = [p[0] + dx * f - (d[0] * L) / 2, 0.5, p[1] + dz * f - (d[2] * L) / 2];
+        this.arrow(at, d, [-d[2], 0, d[0]], L, Math.min(1.1 * scale, L * 0.24), RIP_RGB, 0.95 * fade);
       }
     }
   }

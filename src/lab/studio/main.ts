@@ -4,6 +4,8 @@
  */
 import { BREAKS, LX, LZ, PRESETS } from './bathy.ts';
 import type { StudioPreset, StudioTerrain } from './bathy.ts';
+import { findRips } from './rips.ts';
+import type { Lane } from './rips.ts';
 import { compileTerrain } from './terrain.ts';
 import { decodeShared, encodeShared } from '../../gfl/share.ts';
 import { CurrentField } from './currents.ts';
@@ -483,9 +485,24 @@ function legendHtml(): string {
   const cyan = '#73f2ff';
   const orange = '#ff8c33';
   const yellow = '#fff240';
+  const layers = [state.flowSurface && k(cyan, 'surface'), state.flowBottom && k(orange, 'near bed')].filter(Boolean).join('  ');
+  const rip = state.flowSurface ? k('#73ff66', 'rip, way out') : '';
   if (state.flowNow && state.cut) return `NOW  ${k(orange, 'sucked back')}  ${k(yellow, 'up the face')}  ${k(cyan, 'to beach')}  ${k('#fff', 'lip')}`;
-  if (state.flowNow) return `NOW  ${k(cyan, 'surface')}  ${k(orange, 'near bed')}  ${k(yellow, 'rising')}  · ${NOW_M_PER_MS} m = 1 m/s`;
-  return `MEAN  ${k(cyan, 'surface')}  ${k(orange, 'near bed')}  · ${ARROW_M_PER_MS} m = 1 m/s`;
+  if (state.flowNow) return `NOW  ${layers}  ${k(yellow, 'rising')}  ${rip}  · ${NOW_M_PER_MS} m = 1 m/s`;
+  return `MEAN  ${layers}  ${rip}  · ${ARROW_M_PER_MS} m = 1 m/s`;
+}
+
+/** Rip lanes of the current field, looked up again every few seconds. */
+let lanes: Lane[] = [];
+let lanesOf: CurrentField | null = null;
+let lanesAge = 0;
+function ripLanes(): Lane[] {
+  if (lanesOf !== currents || currents.age - lanesAge > 5) {
+    lanes = findRips(currents);
+    lanesOf = currents;
+    lanesAge = currents.age;
+  }
+  return lanes;
 }
 
 function buildOverlay(): void {
@@ -511,11 +528,12 @@ function buildOverlay(): void {
       if (state.flowSurface) overlay.layer(currents, model, 1, sc, false);
     }
   }
+  if (state.flowSurface && !state.cut) overlay.rips(ripLanes(), model.t, sc);
   if (state.section && !state.cut) overlay.sectionMarker(state.cutSlice, sc);
   renderer.setOverlay(overlay.data, overlay.n);
   legendEl.style.display = flow ? 'block' : 'none';
   if (flow) {
-    const key = `${state.flowNow}${state.cut}`;
+    const key = `${state.flowNow}${state.cut}${state.flowSurface}${state.flowBottom}`;
     if (legendEl.dataset.key !== key) {
       legendEl.dataset.key = key;
       legendEl.innerHTML = legendHtml();

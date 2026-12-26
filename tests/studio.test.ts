@@ -43,6 +43,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { PRESETS, makeBathymetry } from '../src/lab/studio/bathy.ts';
+import { findRips } from '../src/lab/studio/rips.ts';
 import { compileTerrain } from '../src/lab/studio/terrain.ts';
 import type { StudioPreset } from '../src/lab/studio/bathy.ts';
 import { FRONT_END_X, N_CTRL, evalFront, frontControls } from '../src/lab/studio/profile.ts';
@@ -356,6 +357,23 @@ describe('Wave Studio structures', () => {
     expect(() => compileTerrain(wrap('(sphere :radius 5)'))).toThrow(/No ground under/);
     for (const p of PRESETS) expect(makeBathymetry(p.id).bed(290, 100)).toBeGreaterThan(0);
   });
+
+  it('(p) rip lanes: beside the jetty, under the pier, between the bars, none on a straight beach', () => {
+    const lanes = (p: StudioPreset, dir: number) => findRips(flow(p, dir).c);
+    const jetty = lanes('jetty', 14);
+    expect(jetty.length).toBeGreaterThan(0);
+    const mid = jetty[0].pts[jetty[0].pts.length >> 1];
+    expect(mid[1]).toBeGreaterThan(76); // exposed side, within 30 m of the rocks
+    expect(mid[1]).toBeLessThan(105);
+    for (const p of ['pier', 'sandbar'] as const) {
+      const [l] = lanes(p, 0);
+      expect(l.peak).toBeGreaterThan(0.4);
+      expect(Math.abs(l.pts[l.pts.length >> 1][1] - 100)).toBeLessThan(8);
+      expect(l.pts[0][0] - l.pts[l.pts.length - 1][0]).toBeGreaterThan(40); // runs seaward
+    }
+    // The push of single crests must average out: no stray rips where nothing varies along the shore.
+    expect(lanes('shorebreak', 0)).toHaveLength(0);
+  }, 60000);
 
   it('(m) pier: waves pass, the banks break first, rip under the deck', () => {
     const { m, c } = flow('pier', 0);
