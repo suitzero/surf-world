@@ -92,6 +92,12 @@ the bathymetry decides, and draw the shape with a proper breaking-wave model.
   `src/gfl/` is a copy of the language core (`scripts/sync-gfl.sh` updates it).
 - Terrains: gentle beach, sandbar with rip, reef A-frame, point, slab,
   shorebreak, jetty, wedge, pier. Slow-mo, swell height/period/direction, sets.
+- **Explainer** (`why.html`, `why.ts`, Korean): a self-running three
+  minute presentation of why waves break and why bigger ones break further out.
+  Each shot is this same engine over a purpose-made seabed, labels read their
+  numbers off the model. Space / arrow keys, optional browser voice,
+  `?clean` hides the controls for screen recording. The two arrows in part 3
+  (crest water against wave speed) are a drawing, not a measurement.
 - Verification: `tests/studio.test.ts` (breaker type and peel follow the
   bathymetry, mirror symmetry, determinism, real overhang in the mesh,
   undertow / rip / longshore current directions, flow around the crest,

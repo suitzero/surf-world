@@ -11,6 +11,7 @@ export default defineConfig({
         wavelab: 'wavelab.html',
         tank: 'tank.html',
         studio: 'studio.html',
+        why: 'why.html',
       },
     },
   },

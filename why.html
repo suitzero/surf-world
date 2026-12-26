@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#061a2b" />
+    <meta name="description" content="파도가 깨지는 이유를 움직이는 3D 장면으로 설명합니다." />
+    <title>파도는 왜 깨질까?</title>
+    <style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #03101c; color: #f2f9ff;
+        font-family: Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
+        word-break: keep-all; }
+      body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+      #stage { position: relative; overflow: hidden; background: #03101c; container-type: size;
+        width: min(100vw, calc((100dvh - 56px) * 16 / 9)); aspect-ratio: 16 / 9; }
+      #cv, #ink { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+      #fade { position: absolute; inset: 0; background: #03101c; pointer-events: none; }
+      #chapter { position: absolute; left: 3cqw; top: 3cqw; font-size: max(13px, 2cqw); font-weight: 700;
+        background: rgba(2, 18, 34, 0.72); padding: 0.35em 0.8em; border-radius: 0.5em; }
+      #chapter:empty { display: none; }
+      #chapter i { font-style: normal; color: #ffd166; margin-right: 0.6em; }
+      #caption { position: absolute; left: 0; right: 0; bottom: 0; padding: 5cqw 6cqw 3cqw; text-align: center; min-height: 15cqw;
+        display: flex; align-items: flex-end; justify-content: center; font-size: 2.5cqw; line-height: 1.4; font-weight: 600;
+        background: linear-gradient(transparent, rgba(2, 14, 26, 0.86) 55%); }
+      #caption b, .card b { color: #ffd166; font-weight: 800; }
+      .card { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
+        text-align: center; padding: 4cqw; background: rgba(2, 16, 30, 0.45); }
+      .card.on { display: flex; }
+      #title { justify-content: flex-start; padding-top: 7cqw; background: linear-gradient(rgba(2, 16, 30, 0.6), transparent 65%); }
+      .card h1 { margin: 0; font-size: 7cqw; line-height: 1.2; letter-spacing: -0.02em; }
+      .card p { margin: 1.6cqw 0 0; font-size: 2.8cqw; }
+      .card ol { list-style: none; margin: 0; padding: 0; text-align: left; font-size: 2.9cqw; line-height: 1.5; font-weight: 600; }
+      .card li { margin: 1.5cqw 0; padding-left: 5cqw; position: relative; }
+      .card li::before { content: attr(data-n); position: absolute; left: 0; color: #ffd166; font-weight: 800; }
+      button, a.link { font: inherit; color: #dff3ff; background: none; border: 0; cursor: pointer; padding: 8px 10px; border-radius: 8px;
+        text-decoration: none; white-space: nowrap; font-size: 14px; }
+      button:hover, a.link:hover { background: rgba(143, 216, 255, 0.14); }
+      button:focus-visible, a.link:focus-visible { outline: 2px solid #8fd8ff; }
+      #start button { margin-top: 3cqw; background: #ffd166; color: #062033; font-weight: 800; font-size: max(16px, 2.4cqw); padding: 0.6em 1.5em; border-radius: 99px; }
+      #bar { width: min(100vw, calc((100dvh - 56px) * 16 / 9)); height: 56px; display: flex; align-items: center; gap: 4px; padding: 0 8px; flex: none; }
+      #track { flex: 1; display: flex; gap: 4px; height: 32px; align-items: center; min-width: 60px; }
+      #track button { flex: 1 1 0; height: 100%; padding: 0; background: none; min-width: 0; }
+      #track span { display: block; height: 5px; border-radius: 3px; background: #1c3d55; overflow: hidden; }
+      #track span::before { content: ""; display: block; height: 100%; width: calc(var(--p, 0) * 100%); background: #ffd166; }
+      @media (max-aspect-ratio: 1/1) {
+        #stage { width: 100vw; aspect-ratio: 1 / 1; }
+        #caption { position: absolute; font-size: max(16px, 4.2cqw); padding: 8cqw 4cqw 4cqw; min-height: 32cqw; }
+        .card h1 { font-size: 10cqw; } .card p, .card ol { font-size: 4.4cqw; } .card li { padding-left: 8cqw; }
+        #bar { width: 100vw; flex-wrap: wrap; height: auto; padding-bottom: 8px; } #track { order: -1; flex-basis: 100%; }
+        #chapter { font-size: 15px; }
+      }
+      body.clean #bar { display: none; }
+      body.clean #stage { width: min(100vw, calc(100dvh * 16 / 9)); }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <canvas id="cv"></canvas>
+      <canvas id="ink"></canvas>
+      <div id="chapter"></div>
+      <div id="caption" aria-live="polite"></div>
+      <div id="title" class="card"><h1>파도는 왜 깨질까?</h1><p>그리고 큰 파도는 왜 더 <b>멀리서</b> 깨질까?</p></div>
+      <div id="end" class="card">
+        <ol>
+          <li data-n="1">얕아지면 파도는 <b>느려지고 높아진다</b></li>
+          <li data-n="2">꼭대기 물이 파도를 <b>앞지르면</b> 깨진다</li>
+          <li data-n="3">그 순간은 파고가 <b>수심의 0.8배쯤</b>일 때</li>
+          <li data-n="4">그래서 큰 파도는 더 <b>깊은 곳, 먼 곳</b>에서 깨진다</li>
+        </ol>
+      </div>
+      <div id="fade"></div>
+      <div id="start" class="card on"><h1>파도는 왜 깨질까?</h1><p>움직이는 3D 파도로 보는 3분 설명</p><button type="button">▶ 시작</button></div>
+    </div>
+    <div id="bar">
+      <button id="play" type="button" aria-label="재생 / 멈춤">▶</button>
+      <div id="track"></div>
+      <button id="voice" type="button" aria-pressed="false">음성 끔</button>
+      <button id="full" type="button">전체화면</button>
+      <a class="link" href="studio.html">스튜디오</a>
+    </div>
+    <script type="module" src="/src/lab/studio/why.ts"></script>
+  </body>
+</html>

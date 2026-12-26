@@ -413,6 +413,8 @@ export class StudioRenderer {
   private ovlCount = 0;
   depthColor = false;
   xray = false;
+  /** Vertical exaggeration of the picture (heights only; the camera is in picture space). */
+  yScale = 1;
   private lastInvVP: Mat4 | null = null;
   private skyVao: WebGLVertexArrayObject;
   private bedVao: WebGLVertexArrayObject | null = null;
@@ -725,6 +727,7 @@ export class StudioRenderer {
     gl.viewport(0, 0, W, H);
     const proj = perspective((cam.fov * Math.PI) / 180, W / H, 0.3, 4000);
     const view = lookAt(cam.eye, cam.target, [0, 1, 0]);
+    if (this.yScale !== 1) for (let i = 4; i < 8; i++) view[i] *= this.yScale;
     const vp = mul(proj, view);
     this.lastInvVP = invert(vp);
     const cutZ = cut.on ? sliceZ(cut.slice) : 1e9;

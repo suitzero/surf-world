@@ -49,6 +49,8 @@ export interface SwellParams {
   periodS: number;
   directionDeg: number; // + = crest reaches large z first, so waves travel toward -z
   sets: boolean; // group waves into sets
+  /** Exact offshore height of each wave in turn (the last one repeats); overrides heightM and sets. */
+  heights?: number[];
 }
 
 export interface WaveSummary {
@@ -117,6 +119,11 @@ export function waveNumber(w: number, d: number): number {
   const k0d = (w * w * dd) / G;
   const kd = k0d / Math.pow(Math.tanh(Math.pow(k0d, 0.75)), 2 / 3);
   return kd / dd;
+}
+
+/** Height a wave can hold, as a share of the depth: steeper ground lets it wait longer. */
+export function breakLimit(tanB: number): number {
+  return Math.min(1.3, 0.78 + 1.6 * tanB);
 }
 
 /** Crest slope dxc/dz; never differenced across a slice that has ended. */
@@ -251,7 +258,8 @@ export class WaveModel {
     if (this.waves.filter((w) => w.alive && !w.reflected).length >= MAX_WAVES) return;
     const n = this.waveCount++;
     const jitter = 1 + 0.12 * (this.rng.next() - 0.5);
-    const H0 = this.swell.heightM * this.setEnvelope(n) * jitter;
+    const list = this.swell.heights;
+    const H0 = list?.length ? list[Math.min(n, list.length - 1)] : this.swell.heightM * this.setEnvelope(n) * jitter;
     const th = (this.swell.directionDeg * Math.PI) / 180;
     const tanT = Math.tan(th);
     const w = this.omega();
@@ -411,7 +419,7 @@ export class WaveModel {
       // Local bed slope seen by the wave over the last quarter wavelength.
       const back = Math.max(2, 0.25 * cLin * T);
       const tanB = Math.max(0, (-this.table.bed(j, x - back) - d) / back);
-      const gamma = Math.min(1.3, 0.78 + 1.6 * tanB);
+      const gamma = breakLimit(tanB);
       if (st[j] < 1) {
         H[j] = Math.sqrt(Math.max(0, A[j]) / (cg / sec));
         const xi = tanB / Math.sqrt(Math.max(H[j], 0.05) / L0);

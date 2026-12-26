@@ -375,6 +375,20 @@ describe('Wave Studio structures', () => {
     expect(lanes('shorebreak', 0)).toHaveLength(0);
   }, 60000);
 
+  it('(q) on an even slope a bigger wave breaks deeper and further out', () => {
+    const bed = compileTerrain('(scene (scale :factor 0.1 (translate :offset [-150 0 -100] (translate :offset [0 -10 0] (plane :normal [-0.0424 1 0])))))');
+    const m = new WaveModel(bed, { heightM: 1, periodS: 10, directionDeg: 0, sets: false, heights: [0.62, 1.46, 2.42] }, 7);
+    const at: { x: number; d: number; H: number }[] = [];
+    for (let t = 0; t < 50; t += 1 / 60) {
+      m.step(1 / 60);
+      for (const w of m.waves) if (w.id < 3 && !Number.isNaN(w.onsetT[64])) at[w.id] = { x: w.onsetX[64], d: w.onsetD[64], H: w.onsetH[64] };
+    }
+    console.log(`[studio q] ${at.map((b) => `${b.H.toFixed(1)} m breaks in ${b.d.toFixed(1)} m, ${(236 - b.x).toFixed(0)} m out`).join(' | ')}`);
+    expect(at[1].x).toBeLessThan(at[0].x - 15);
+    expect(at[2].x).toBeLessThan(at[1].x - 15);
+    for (const b of at) expect(Math.abs(b.H / b.d - 0.84)).toBeLessThan(0.05);
+  });
+
   it('(m) pier: waves pass, the banks break first, rip under the deck', () => {
     const { m, c } = flow('pier', 0);
     const under = breakAt(m, 100);
