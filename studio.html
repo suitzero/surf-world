@@ -20,13 +20,19 @@
         padding: 6px 10px; border-radius: 6px; text-decoration: none; }
       button.active { background: #2a7ea6; border-color: #8fd8ff; }
       .panel { position: fixed; left: 8px; bottom: 8px; width: min(380px, calc(100vw - 16px)); background: rgba(4, 24, 43, 0.78);
-        border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 8px; padding: 10px 12px; backdrop-filter: blur(6px); }
+        border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 8px; padding: 10px 12px; backdrop-filter: blur(6px); max-height: calc(100vh - 60px); overflow: auto; }
       body.panel-hidden .panel { display: none; }
       .row { display: grid; grid-template-columns: 92px 1fr 58px; align-items: center; gap: 6px; margin: 4px 0; }
       .row b { color: #ffd166; font-weight: 600; text-align: right; }
       select { width: 100%; background: #06263d; color: #e6f6ff; border: 1px solid #2a7ea6; padding: 4px; font: inherit; }
       input[type='range'] { width: 100%; accent-color: #46b3e6; }
       .note { color: #9fd3ea; margin: 2px 0 8px; line-height: 1.45; }
+      ul.note { padding-left: 14px; margin: 4px 0; }
+      .cast { display: grid; grid-template-columns: 1fr 96px; gap: 8px; align-items: center; margin-top: 4px; }
+      #dial { width: 96px; height: 96px; }
+      #swells button { flex: 1; padding: 5px 4px; }
+      #swells button.off { opacity: 0.6; }
+      button:disabled, input:disabled { opacity: 0.4; cursor: default; }
       .btns { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
       #readout { position: fixed; right: 8px; bottom: 8px; width: min(380px, calc(100vw - 16px)); background: rgba(4, 24, 43, 0.78);
         border: 1px solid rgba(143, 216, 255, 0.25); border-radius: 8px; padding: 10px 12px; line-height: 1.6; }
@@ -56,18 +62,18 @@
         button { padding: 6px 8px; }
         #readout { bottom: auto; top: 88px; line-height: 1.45; padding: 7px 9px; }
         .panel { max-height: 52vh; overflow: auto; }
-        #fps { display: none; }
+        #fps, .brand { display: none; }
         #code { top: auto; height: 55vh; }
         body.code-open #section, body.code-open #readout { display: none; }
         #code-src { font-size: 16px; line-height: 1.4; } /* below 16px iOS zooms in on focus */
         #section { top: auto; bottom: 8px; height: 150px; }
         #flow-legend { bottom: 166px; font-size: 10px; }
-        .row { grid-template-columns: 74px 1fr 50px; }
+        .row { grid-template-columns: 74px 1fr 64px; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/studio-Cr8RuSP2.js"></script>
+    <script type="module" crossorigin src="./assets/studio-CF694hra.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/prng-MTJuWSAa.js">
-    <link rel="modulepreload" crossorigin href="./assets/render-mHiWPiSW.js">
+    <link rel="modulepreload" crossorigin href="./assets/render-DwI-cAXJ.js">
   </head>
   <body>
     <canvas id="cv"></canvas>
@@ -89,9 +95,34 @@
     <section class="panel" aria-label="Wave Studio controls">
       <div class="row"><span>Terrain</span><select id="sel-preset" ></select><button data-code type="button">CODE</button></div>
       <div class="note" id="preset-note"></div>
-      <div class="row"><label for="rng-height">Swell H</label><input id="rng-height" type="range" min="0.5" max="4" step="0.1" /><b id="rng-height-v"></b></div>
-      <div class="row"><label for="rng-period">Period</label><input id="rng-period" type="range" min="6" max="18" step="1" /><b id="rng-period-v"></b></div>
-      <div class="row"><label for="rng-dir">Direction</label><input id="rng-dir" type="range" min="-40" max="40" step="1" /><b id="rng-dir-v"></b></div>
+      <div class="grp">forecast</div>
+      <div class="cast">
+        <div>
+          <select id="sel-cast" aria-label="Example forecast"></select>
+          <div class="btns" id="swells" role="tablist" aria-label="Which swell to set"></div>
+          <div class="row"><label for="sel-faces">Beach looks</label><select id="sel-faces"></select></div>
+        </div>
+        <canvas id="dial" width="192" height="192" aria-label="Swell and wind directions against the beach"></canvas>
+      </div>
+      <div class="row"><label for="rng-height">Swell H</label><input id="rng-height" type="range" min="0" max="5" step="0.1" /><b id="rng-height-v"></b></div>
+      <div class="row"><label for="rng-period">Period</label><input id="rng-period" type="range" min="5" max="20" step="1" /><b id="rng-period-v"></b></div>
+      <div class="row"><label for="rng-dir">From</label><input id="rng-dir" type="range" min="-80" max="80" step="1" /><b id="rng-dir-v"></b></div>
+      <div class="row"><label for="rng-wind">Wind</label><input id="rng-wind" type="range" min="0" max="35" step="1" /><b id="rng-wind-v"></b></div>
+      <div class="row"><label for="rng-windfrom">Wind from</label><input id="rng-windfrom" type="range" min="0" max="355" step="5" /><b id="rng-windfrom-v"></b></div>
+      <div class="row"><label for="rng-tide">Tide</label><input id="rng-tide" type="range" min="-1.5" max="1.5" step="0.1" /><b id="rng-tide-v"></b></div>
+      <ul class="note" id="cast-note"></ul>
+      <div class="grp">sand over time</div>
+      <div class="note" id="sand-note"></div>
+      <div id="sand-ui">
+        <div class="btns">
+          <button id="btn-sand" type="button">▶ let it run</button>
+          <button data-days="7" type="button">+1 week</button>
+          <button data-days="28" type="button">+4 weeks</button>
+          <button id="btn-sand-reset" type="button">reset</button>
+        </div>
+        <div class="row"><label for="rng-day">Day</label><input id="rng-day" type="range" min="0" max="0" step="1" value="0" /><b id="rng-day-v">0</b></div>
+      </div>
+      <div class="grp">view</div>
       <div class="row"><label for="rng-speed">Slow-mo</label><input id="rng-speed" type="range" min="0.1" max="1.5" step="0.05" /><b id="rng-speed-v"></b></div>
       <div class="row"><label for="rng-cut">Cut slice</label><input id="rng-cut" type="range" min="0" max="127" step="1" /><button id="btn-cut" type="button">CUT</button></div>
       <div class="grp">seabed</div>
@@ -112,6 +143,7 @@
         <button id="btn-sets" type="button">sets</button>
         <button id="btn-break" type="button">break map</button>
         <button id="btn-clear-map" type="button">clear</button>
+        <button id="btn-link" type="button">copy link</button>
       </div>
       <div class="note" style="margin-top: 8px">
         drag = orbit · right-drag / shift-drag = pan · wheel / pinch = zoom · tap = pick section.<br />
