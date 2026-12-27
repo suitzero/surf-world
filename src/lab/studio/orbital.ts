@@ -43,7 +43,7 @@ export class OrbitalField {
   private c = new Float32Array(N);
   private st!: SliceStatic;
   private cache: (SliceStatic | undefined)[] = [];
-  private cacheKey: [WaveModel | null, number] = [null, 0];
+  private cacheKey: [WaveModel['table'] | null, number] = [null, 0];
   /** Crest slope of the nearest wave (its travel direction). */
   private dir = new Float32Array(N);
   private slopes: Float64Array[] = [];
@@ -53,8 +53,8 @@ export class OrbitalField {
   begin(model: WaveModel): void {
     this.model = model;
     const T = model.swell.periodS;
-    if (this.cacheKey[0] !== model || this.cacheKey[1] !== T) {
-      this.cacheKey = [model, T];
+    if (this.cacheKey[0] !== model.table || this.cacheKey[1] !== T) {
+      this.cacheKey = [model.table, T];
       this.cache = [];
     }
     model.waves.forEach((w, i) => crestSlope(w, (this.slopes[i] ??= new Float64Array(NS))));

@@ -73,7 +73,12 @@ interface WaveGeom {
   hol: number;
   foam: number;
   wave: Wave;
+  /** Drawn as a plain hump: another swell's front is already here. */
+  hump: boolean;
 }
+
+/** Bins of a front turned into a height field. */
+const FB = 40;
 
 export class SurfaceBuilder {
   readonly data = new Float32Array(NS * NU * STRIDE);
@@ -82,6 +87,10 @@ export class SurfaceBuilder {
   private res = [0, 0];
   private geoms: WaveGeom[] = [];
   private rngState = 1234567;
+  private acc = new Float32Array(NU);
+  private sum = new Float32Array(NU);
+  private owner = new Int8Array(NU);
+  private tab = new Float32Array(FB + 1);
 
   private rand(): number {
     this.rngState = (this.rngState * 1664525 + 1013904223) >>> 0;
@@ -118,7 +127,63 @@ export class SurfaceBuilder {
     const front = FRONT_END_X * Lf;
     const Ws = Math.max(front, Math.min(4 + 4.5 * H, 0.3 * Lloc));
     const B = Math.min(12, 0.2 * Lloc);
-    return { xc: wave.xc[j], H, Lb, Lf, Ws, B, stage, hol, foam: wave.foam[j], wave };
+    return { xc: wave.xc[j], H, Lb, Lf, Ws, B, stage, hol, foam: wave.foam[j], wave, hump: false };
+  }
+
+  /** Where the fronts of two swells meet, one keeps its curve (it may curl), the other becomes a hump. */
+  private pickFronts(geoms: WaveGeom[]): void {
+    const rank = (g: WaveGeom) => (g.stage >= 1 && g.stage < 2.6 ? 3 : g.stage >= 2.6 ? 2 : 1) + Math.min(0.9, 0.3 * g.H);
+    const order = [...geoms].sort((a, b) => rank(b) - rank(a));
+    const kept: WaveGeom[] = [];
+    for (const g of order) {
+      g.hump = kept.some((k) => g.xc < k.xc + k.Ws + k.B && k.xc < g.xc + g.Ws + g.B);
+      if (!g.hump) kept.push(g);
+    }
+  }
+
+  /** Several swells: their heights add up, except that a wave does not add to its own front. */
+  private addSwells(geoms: WaveGeom[], base: number): void {
+    const { data: d, acc, sum, owner, tab, ctrl, res } = this;
+    sum.fill(0);
+    const trains = new Set(geoms.map((g) => g.wave.train));
+    for (const p of trains) {
+      acc.fill(0);
+      for (const g of geoms) {
+        if (g.wave.train !== p) continue;
+        frontControls(g.stage, g.hol, ctrl);
+        tab.fill(0);
+        for (let q = 0; q <= 2 * FB; q++) {
+          evalFront(ctrl, (q / (2 * FB)) * (N_CTRL - 1), res);
+          const b = Math.min(FB, Math.max(0, Math.round((res[0] / FRONT_END_X) * FB)));
+          tab[b] = Math.max(tab[b], res[1]);
+        }
+        for (let b = 1; b < FB; b++) if (tab[b] === 0) tab[b] = Math.min(tab[b - 1], tab[b + 1] || tab[b - 1]);
+        const front = FRONT_END_X * g.Lf;
+        const peak = 1 + 0.9 * Math.min(1, g.stage);
+        const white = smoothstep(1.9, 2.15, g.stage) * g.foam;
+        const spill = (1 - g.hol) * smoothstep(1, 1.4, g.stage);
+        const i0 = Math.max(0, Math.floor((g.xc - g.Lb - 8 - U0) / DU));
+        const i1 = Math.min(NU - 1, Math.ceil((g.xc + front + 10 - U0) / DU));
+        for (let i = i0; i <= i1; i++) {
+          if (owner[i] === p) continue;
+          const o = base + i * STRIDE;
+          const s = d[o] - g.xc;
+          if (s < -g.Lb || s > front) continue;
+          let y: number;
+          if (s <= 0) y = backShape(s / g.Lb, peak);
+          else {
+            const f = (s / front) * FB;
+            const b = Math.min(FB - 1, Math.floor(f));
+            y = tab[b] + (tab[b + 1] - tab[b]) * (f - b);
+            const foam = Math.max(white * (1 - s / front), spill * Math.max(0, 1 - s / g.Lf));
+            if (foam > d[o + 6]) d[o + 6] = foam;
+          }
+          if (g.H * y > acc[i]) acc[i] = g.H * y;
+        }
+      }
+      for (let i = 0; i < NU; i++) sum[i] += acc[i];
+    }
+    for (let i = 0; i < NU; i++) d[base + i * STRIDE + 1] = (owner[i] >= 0 ? d[base + i * STRIDE + 1] : 0) + sum[i];
   }
 
   /**
@@ -131,6 +196,8 @@ export class SurfaceBuilder {
     foamF.decay(dt);
     const res = this.res;
     const ctrl = this.ctrl;
+    const mixed = model.mixed();
+    const wind = model.swell.wind;
     for (let j = 0; j < NS; j++) {
       const z = sliceZ(j);
       const base = j * NU * STRIDE;
@@ -149,6 +216,10 @@ export class SurfaceBuilder {
         if (!w.alive) continue;
         const g = this.geom(w, j);
         if (g) geoms.push(g);
+      }
+      if (mixed) {
+        this.owner.fill(-1);
+        this.pickFronts(geoms);
       }
       // Backs first (max-combine), then fronts overwrite.
       for (const g of geoms) {
@@ -178,10 +249,11 @@ export class SurfaceBuilder {
         const spillFoam = (1 - g.hol) * smoothstep(1.0, 1.4, st);
         const impact = smoothstep(1.9, 2.15, st);
         const lipFoam = g.hol * smoothstep(1.55, 2.0, st);
-        for (let i = i0; i <= i1; i++) {
+        for (let i = i0; i <= i1 && !g.hump; i++) {
           const s = U0 + i * DU - g.xc;
           const o = base + i * STRIDE;
           if (s <= g.Ws) {
+            if (mixed) this.owner[i] = g.wave.train;
             const t = (s / g.Ws) * (N_CTRL - 1);
             evalFront(ctrl, t, res);
             d[o] = g.xc + g.Lf * res[0];
@@ -231,6 +303,10 @@ export class SurfaceBuilder {
               );
             }
           }
+          if (wind && wind.x < -3 && st > 0.8 && st < 2.4 && g.H > 0.7 && this.rand() < -wind.x * dt * 0.8) {
+            // Offshore wind tears a plume off the crest and blows it back out to sea.
+            spray.emit(g.xc + 0.1 * g.Lf, g.H * 1.02, z + (this.rand() - 0.5) * SLICE_DZ, c * 0.5 + wind.x * 0.4, 1.2 + this.rand() * 1.6, wind.z * 0.4, 1);
+          }
           if (st > 1.7 && st < 2.0 && g.hol > 0.5 && this.rand() < 0.35) {
             // Mist streaming off the lip edge.
             spray.emit(g.xc + g.Lf * 0.9, g.H * 0.75, z + (this.rand() - 0.5) * SLICE_DZ, c * 0.9, 1 + this.rand() * 1.5, 0, 1);
@@ -240,6 +316,7 @@ export class SurfaceBuilder {
           }
         }
       }
+      if (mixed) this.addSwells(geoms, base);
       // Reflected waves: humps riding on whatever is there. Where one sits on
       // an incoming crest its height is already in that crest (boost).
       for (const w of model.waves) {
@@ -257,6 +334,23 @@ export class SurfaceBuilder {
           if (f > d[o + 6]) d[o + 6] = f;
         }
         if (foam > 0.2) foamF.deposit(j, w.xc[j] - 2, w.xc[j] + 1, 0.6 * foam);
+      }
+      if (wind) {
+        // Chop: small waves the wind makes on top. Little of it when it blows off the land.
+        const W = Math.hypot(wind.x, wind.z);
+        const chop = 0.008 * Math.max(0, W - 2) * (wind.x < 0 ? 1 - (0.8 * -wind.x) / W : 1);
+        if (chop > 0.002) {
+          const amp = Math.min(0.09, chop);
+          const [cx, cz] = [wind.x / W, wind.z / W];
+          const tt = model.t;
+          for (let i = 0; i < NU; i++) {
+            const o = base + i * STRIDE;
+            const x = d[o];
+            const a = (x * cx + z * cz) * 0.95 - tt * 3;
+            const b = (x * (cx - 0.6 * cz) + z * (cz + 0.6 * cx)) * 0.62 - tt * 2.3;
+            d[o + 1] += amp * (Math.sin(a + 0.8 * Math.sin(z * 0.31)) + 0.8 * Math.sin(b + 1.3));
+          }
+        }
       }
       // Taper waves to flat water at the alongshore ends of the domain so
       // there is no visible wall where the simulated strip stops.

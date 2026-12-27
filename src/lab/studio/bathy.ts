@@ -28,8 +28,11 @@ export type StudioPreset = 'beach' | 'sandbar' | 'reef' | 'point' | 'slab' | 'sh
 /** Where the swell controls and the terrain list look up a break; 'custom' = edited program. */
 export type StudioTerrain = StudioPreset | 'custom';
 
-/** dir = swell direction (deg) that shows the spot best; 0 when omitted. */
-export const PRESETS: { id: StudioPreset; label: string; note: string; dir?: number }[] = [
+/**
+ * dir = swell angle (deg, outside the break) that shows the spot best; 0 when omitted.
+ * height = forecast height (m) that goes with it, where bending eats much of the swell.
+ */
+export const PRESETS: { id: StudioPreset; label: string; note: string; dir?: number; height?: number }[] = [
   { id: 'beach', label: 'Beach break (gentle)', note: '1:45 sand slope — waves crumble early (spilling), long whitewater ride' },
   { id: 'sandbar', label: 'Sandbar + rip channel', note: 'bar breaks first, A-frame peaks either side of the rip, reform on the inside' },
   { id: 'reef', label: 'Reef peak (A-frame)', note: 'steep reef wedge — hollow plunging peak peeling left and right' },
@@ -47,6 +50,7 @@ export const PRESETS: { id: StudioPreset; label: string; note: string; dir?: num
     label: 'Wedge (reflecting wall)',
     note: 'angled swell bounces off a smooth wall; where the bounced wave crosses the incoming one they add up into a peak that jacks up beside the wall and dumps on a steep beach',
     dir: 30,
+    height: 3.2,
   },
   {
     id: 'pier',

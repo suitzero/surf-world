@@ -90,8 +90,27 @@ the bathymetry decides, and draw the shape with a proper breaking-wave model.
   edit it and the waves follow, errors name line and column, and the program
   can be shared as a link or opened in the GFL playground.
   `src/gfl/` is a copy of the language core (`scripts/sync-gfl.sh` updates it).
+- **Forecast** (`forecast.ts`): set what a surf forecast says, in its own
+  terms: up to three swells (height, period, compass direction offshore), wind,
+  tide, and which way the beach looks. Each swell is bent and resized to the
+  edge of the strip by Snell and the energy flux (straight depth lines assumed:
+  no islands or canyons), then runs as its own train of crests. Where crests of
+  different swells cross, the water is higher and breaks earlier. Offshore wind
+  lets a crest stand in shallower water and hollows it, onshore wind tips it
+  early (a hand-set factor within ±20 %) and adds chop, whitecaps and spray.
+  Tide moves the water level over the same ground. `copy link` keeps it all.
+- **Sand over time** (`sand.ts`; gentle beach, sandbar, shorebreak and any
+  all-sand GFL program): keep the forecast going for up to 180 days, scrub back
+  through the days, the day 0 bed stays dashed in the section panel. A coarse
+  averaged model (2 x 3 m): the mean profile follows a rule (the bar walks to
+  the depth where the present swell breaks, fast in big surf and slowly in
+  small; low long swell puts the sand back on the beach), the pattern along the
+  shore grows by itself from waves, mean flow and transport, so rips cut
+  themselves, wander with an angled swell and fill in small surf. Sand is
+  conserved. Rates are set by hand to plausible magnitudes, **not calibrated to
+  a real beach**; the m³/day drift is the CERC rule of thumb.
 - Terrains: gentle beach, sandbar with rip, reef A-frame, point, slab,
-  shorebreak, jetty, wedge, pier. Slow-mo, swell height/period/direction, sets.
+  shorebreak, jetty, wedge, pier. Slow-mo, sets.
 - **Explainer** (`why.html`, `why.ts`, Korean): a self-running three
   minute presentation of why waves break and why bigger ones break further out.
   Each shot is this same engine over a purpose-made seabed, labels read their
@@ -101,7 +120,9 @@ the bathymetry decides, and draw the shape with a proper breaking-wave model.
 - Verification: `tests/studio.test.ts` (breaker type and peel follow the
   bathymetry, mirror symmetry, determinism, real overhang in the mesh,
   undertow / rip / longshore current directions, flow around the crest,
-  jetty shelter and rip, pier banks).
+  jetty shelter and rip, pier banks) and `tests/studio_forecast.test.ts`
+  (refraction, tide, wind, crossing swells, bar out and back, rips form and
+  fill, drift direction, sand conserved).
 
 ## Controls
 

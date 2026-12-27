@@ -88,11 +88,19 @@ export class CurrentField {
   private pastT = 0;
   private sums = Array.from({ length: 6 }, () => new Float64Array(CNX * CNZ));
   private accT = 0;
+  private mixed = false;
+  private wind: { x: number; z: number } | null = null;
   private slope = new Float64Array(NS);
   /** Seconds of forcing seen. */
   age = 0;
 
   constructor(model: WaveModel) {
+    this.setDepths(model);
+  }
+
+  /** Reads the seabed again (tide, moved sand); the water keeps the speed it had. */
+  setDepths(model: WaveModel): void {
+    this.khT = 0;
     const rock = model.bathy.rock;
     const st = model.bathy.structure;
     for (let j = 0; j < CNZ; j++)
@@ -102,6 +110,7 @@ export class CurrentField {
         const k = j * CNX + i;
         this.h[k] = d > H_MIN ? d : 0;
         const r = rock(Math.max(0, x), (j + 0.5) * SLICE_DZ);
+        if (this.h[k] <= 0) this.P[k] = 0;
         this.cf[k] = CF_SAND + (CF_ROCK - CF_SAND) * Math.min(1, Math.max(0, r));
         if (st?.kind === 'pier' && x > st.tipX && Math.abs((j + 0.5) * SLICE_DZ - st.z) < 5) this.cf[k] += CF_PILES;
       }
@@ -124,8 +133,11 @@ export class CurrentField {
 
   /** Called every wave-model step: deposit breaking forcing and mass flux. */
   accumulate(model: WaveModel, dt: number): void {
-    const T = model.swell.periodS;
+    const lead = model.lead();
+    const T = lead ? model.swell.others![lead - 1].periodS : model.swell.periodS;
     this.accT += dt;
+    this.mixed = model.mixed();
+    this.wind = model.swell.wind ?? null;
     if (T !== this.khT) {
       this.khT = T;
       const w = (2 * Math.PI) / T;
@@ -152,13 +164,13 @@ export class CurrentField {
         const c = Math.max(0.5, w.c[j]);
         // A fixed cell sits inside the band Wb/c of every period T, so the
         // instantaneous value is the period mean times T c / Wb.
-        const band = (T * c) / Wb;
+        const band = (w.T * c) / Wb;
         const roller = 1 + 0.8 * Math.min(1, w.foam[j]);
         const qw = MASS_GAIN * ((G * H * H) / (8 * c)) * roller * band;
         let acc = 0;
         if (w.st[j] >= 1.2) {
           const hd = Math.max(0.4, h);
-          const D = (G * H * H * H) / (4 * hd * T);
+          const D = (G * H * H * H) / (4 * hd * w.T);
           acc = FORCE_GAIN * (D / (c * hd)) * band;
         }
         const i0 = Math.max(0, Math.floor((xc - Wb / 2 - CX0) / CDX));
@@ -202,7 +214,19 @@ export class CurrentField {
     // drops out and only the steady push is left.
     const acc = [this.accQx, this.accQz, this.accM, this.accB, this.impX, this.impZ];
     const { past, sums } = this;
-    past.push({ t: dtReal, a: acc.map((f) => f.slice()) });
+    if (this.mixed) {
+      // Several periods never repeat together: a fading memory of about 40 s instead.
+      const keep = Math.exp(-dtReal / 40);
+      past.length = 0;
+      this.pastT *= keep;
+      for (const sum of sums) for (let k = 0; k < N; k++) sum[k] *= keep;
+    } else {
+      if (!past.length && this.pastT > 0) {
+        this.pastT = 0;
+        for (const sum of sums) sum.fill(0);
+      }
+      past.push({ t: dtReal, a: acc.map((f) => f.slice()) });
+    }
     this.pastT += dtReal;
     acc.forEach((f, n) => {
       const sum = sums[n];
@@ -237,6 +261,13 @@ export class CurrentField {
         const f = j * CNX + i;
         if (hv[f] > 0) V[f] += 0.5 * push * (fz[(j - 1) * CNX + i] + fz[f]);
       }
+    if (this.wind) {
+      // Wind drag on the surface: rho_air / rho * Cd * W^2 over the depth.
+      const { x, z } = this.wind;
+      const drag = 1.9e-6 * Math.hypot(x, z) * dt;
+      for (let f = 0; f < U.length; f++) if (hu[f] > 0) U[f] += (drag * x) / hu[f];
+      for (let f = 0; f < V.length; f++) if (hv[f] > 0) V[f] += (drag * z) / hv[f];
+    }
     // Eddy viscosity (explicit, sub-stepped) + implicit quadratic friction.
     const idx2 = 1 / (CDX * CDX);
     const idz2 = 1 / (SLICE_DZ * SLICE_DZ);

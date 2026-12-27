@@ -34,6 +34,12 @@
  *    the wedge.
  *  - Pier: open piles, waves pass; a small energy loss under the deck.
  *
+ *  - Several swells at once: each is its own train of crests with its own
+ *    period and angle. Where a crest rides over another swell's crest the water
+ *    is higher, so it reaches the breaking limit earlier (`cross`): peaks.
+ *  - Wind: blowing out to sea it holds the crest up (breaks in shallower water,
+ *    more hollow), blowing in it pushes the crest over early (Douglass 1990).
+ *
  * Fully deterministic for (params, seed).
  */
 import { SeededRng } from '../../sim/prng.ts';
@@ -44,6 +50,13 @@ export const NS = 128; // alongshore slices
 export const MAX_WAVES = 14;
 export const G = 9.81;
 
+/** One swell where it enters the strip (about 10 m deep). */
+export interface Train {
+  heightM: number;
+  periodS: number;
+  directionDeg: number; // + = waves travel toward -z
+}
+
 export interface SwellParams {
   heightM: number; // offshore (deep-water) wave height
   periodS: number;
@@ -51,10 +64,16 @@ export interface SwellParams {
   sets: boolean; // group waves into sets
   /** Exact offshore height of each wave in turn (the last one repeats); overrides heightM and sets. */
   heights?: number[];
+  /** More swells running at the same time. */
+  others?: Train[];
+  /** Where the wind blows to (m/s): x + = onto the beach. */
+  wind?: { x: number; z: number };
 }
 
 export interface WaveSummary {
   id: number;
+  /** Which swell it belongs to (0 = the main one). */
+  train: number;
   /** Mean cross-shore break position (m) and depth at onset (m). */
   breakX: number;
   breakDepth: number;
@@ -75,6 +94,9 @@ export interface WaveSummary {
 
 export interface Wave {
   id: number;
+  train: number;
+  /** Period (s) it was born with. */
+  T: number;
   alive: boolean;
   xc: Float64Array;
   A: Float64Array; // energy flux per unit alongshore width (H^2 cg cos)
@@ -97,6 +119,8 @@ export interface Wave {
   reflected: boolean;
   /** Extra height where reflected waves cross this crest (m). */
   boost: Float64Array;
+  /** Water level of the other swells under this crest (m). */
+  cross: Float64Array;
   /** Reflected waves fed by this one at the wall, per side (-z, +z). */
   echo: [Wave | null, Wave | null];
 }
@@ -124,6 +148,11 @@ export function waveNumber(w: number, d: number): number {
 /** Height a wave can hold, as a share of the depth: steeper ground lets it wait longer. */
 export function breakLimit(tanB: number): number {
   return Math.min(1.3, 0.78 + 1.6 * tanB);
+}
+
+/** Wind on the crest: offshore wind lets it stand in shallower water, onshore wind tips it early. */
+export function windHold(blow: number, c: number): number {
+  return Math.min(1.2, Math.max(0.82, 1 - (0.12 * blow) / Math.max(3, c)));
 }
 
 /** Crest slope dxc/dz; never differenced across a slice that has ended. */
@@ -171,9 +200,10 @@ export class BedTable {
 
 export class WaveModel {
   readonly waves: Wave[] = [];
-  readonly table: BedTable;
+  table: BedTable;
   t = 0;
-  private nextSpawn = 0;
+  private nextSpawn = [0];
+  private counts = [0];
   private waveCount = 0;
   private rng: SeededRng;
   readonly summaries: WaveSummary[] = [];
@@ -204,17 +234,35 @@ export class WaveModel {
     }
   }
 
+  /** A new seabed under the waves that are already running (tide, moved sand). */
+  setBathymetry(bathy: Bathymetry): void {
+    this.bathy = bathy;
+    this.table = new BedTable(bathy);
+  }
+
+  /** The swell that brings the most power: the one to watch. */
+  lead(): number {
+    let best = this.swell.heightM ** 2 * this.swell.periodS;
+    let p = 0;
+    this.swell.others?.forEach((o, i) => {
+      const e = o.heightM ** 2 * o.periodS;
+      if (e > best) {
+        best = e;
+        p = i + 1;
+      }
+    });
+    return p;
+  }
+
+  /** Latest finished wave of the leading swell (any swell if it has none yet). */
+  latest(): WaveSummary | undefined {
+    const p = this.lead();
+    for (let i = this.summaries.length - 1; i >= 0; i--) if (this.summaries[i].train === p) return this.summaries[i];
+    return this.summaries[this.summaries.length - 1];
+  }
+
   private splash(x: number, z: number, H: number): void {
     if (this.splashes.length < 600) this.splashes.push(x, z, H);
-  }
-
-  private omega(): number {
-    return (2 * Math.PI) / this.swell.periodS;
-  }
-
-  /** Offshore deep-water wavelength L0 = g T^2 / 2 pi. */
-  L0(): number {
-    return (G * this.swell.periodS ** 2) / (2 * Math.PI);
   }
 
   private setEnvelope(n: number): number {
@@ -226,10 +274,12 @@ export class WaveModel {
     return 0.5;
   }
 
-  private blank(id: number): Wave {
+  private blank(id: number, train: number, T: number): Wave {
     const mk = () => new Float64Array(NS);
     return {
       id,
+      train,
+      T,
       alive: true,
       xc: mk(),
       A: mk(),
@@ -250,20 +300,24 @@ export class WaveModel {
       summarized: false,
       reflected: false,
       boost: mk(),
+      cross: mk(),
       echo: [null, null],
     };
   }
 
-  private spawn(): void {
-    if (this.waves.filter((w) => w.alive && !w.reflected).length >= MAX_WAVES) return;
-    const n = this.waveCount++;
+  private spawn(p: number): void {
+    const s = p ? this.swell.others![p - 1] : this.swell;
+    if (p && s.heightM < 0.05) return;
+    if (this.waves.filter((w) => w.alive && !w.reflected && w.train === p).length >= MAX_WAVES) return;
+    const n = this.counts[p]++;
     const jitter = 1 + 0.12 * (this.rng.next() - 0.5);
-    const list = this.swell.heights;
-    const H0 = list?.length ? list[Math.min(n, list.length - 1)] : this.swell.heightM * this.setEnvelope(n) * jitter;
-    const th = (this.swell.directionDeg * Math.PI) / 180;
+    const list = p ? undefined : this.swell.heights;
+    // The swells' sets do not arrive in step.
+    const H0 = list?.length ? list[Math.min(n, list.length - 1)] : s.heightM * this.setEnvelope(n + 4 * p) * jitter;
+    const th = (s.directionDeg * Math.PI) / 180;
     const tanT = Math.tan(th);
-    const w = this.omega();
-    const wave = this.blank(n);
+    const w = (2 * Math.PI) / s.periodS;
+    const wave = this.blank(this.waveCount++, p, s.periodS);
     const x0 = -30 - Math.abs(tanT) * LZ * 0.5;
     for (let j = 0; j < NS; j++) {
       wave.xc[j] = x0 + (sliceZ(j) - LZ / 2) * tanT;
@@ -279,18 +333,26 @@ export class WaveModel {
 
   step(dt: number): void {
     this.t += dt;
-    if (this.t >= this.nextSpawn) {
-      this.spawn();
-      this.nextSpawn += this.swell.periodS;
+    const others = this.swell.others ?? [];
+    for (let p = 0; p <= others.length; p++) {
+      const T = p ? others[p - 1].periodS : this.swell.periodS;
+      if (p >= this.nextSpawn.length) {
+        this.nextSpawn.push(this.t + 0.37 * T);
+        this.counts.push(0);
+      }
+      if (this.t >= this.nextSpawn[p]) {
+        this.spawn(p);
+        // A swell that comes back after a pause starts fresh.
+        this.nextSpawn[p] = Math.max(this.nextSpawn[p] + T, this.t - T);
+      }
     }
-    const w = this.omega();
-    const L0 = this.L0();
+    if (this.mixed()) this.addCross();
     for (const wave of this.waves) {
       if (!wave.alive) continue;
-      this.stepWave(wave, dt, w, L0);
+      this.stepWave(wave, dt, (2 * Math.PI) / wave.T);
     }
     if (this.bathy.structure?.reflect) {
-      for (const wave of [...this.waves]) if (wave.alive && !wave.reflected) this.reflect(wave, dt, w, L0);
+      for (const wave of [...this.waves]) if (wave.alive && !wave.reflected) this.reflect(wave, dt, (2 * Math.PI) / wave.T);
       this.addBoost(dt);
     }
     // Retire finished waves and summarize broken ones.
@@ -321,7 +383,8 @@ export class WaveModel {
   }
 
   /** Feed the reflected crest from the energy this wave brings to the wall. */
-  private reflect(wave: Wave, dt: number, w: number, L0: number): void {
+  private reflect(wave: Wave, dt: number, w: number): void {
+    const L0 = (G * wave.T ** 2) / (2 * Math.PI);
     const st = this.bathy.structure!;
     const { a, b, tan } = st.reflect!;
     for (const side of [0, 1] as const) {
@@ -336,7 +399,7 @@ export class WaveModel {
       const sec = Math.sqrt(1 + s * s);
       let echo = wave.echo[side];
       if (!echo) {
-        echo = wave.echo[side] = this.blank(wave.id);
+        echo = wave.echo[side] = this.blank(wave.id, wave.train, wave.T);
         echo.reflected = true;
         echo.summarized = true;
         for (let j = 0; j < NS; j++) {
@@ -386,15 +449,44 @@ export class WaveModel {
     }
   }
 
+  /** More than one swell in the water right now. */
+  mixed(): boolean {
+    for (const w of this.waves) if (w.train !== this.waves[0].train) return true;
+    return false;
+  }
+
+  /** How high the other swells stand under each crest. */
+  private addCross(): void {
+    for (const wave of this.waves) {
+      wave.cross.fill(0);
+      if (wave.reflected) continue;
+      for (const o of this.waves) {
+        if (o.train === wave.train || o.reflected || !o.alive) continue;
+        for (let j = 0; j < NS; j++) {
+          if (wave.dead[j] || o.dead[j]) continue;
+          const L = o.Lloc[j] || 60;
+          const s = wave.xc[j] - o.xc[j];
+          const half = s < 0 ? Math.min(0.42 * L, 70) : 0.25 * L;
+          if (Math.abs(s) >= half) continue;
+          const c = 0.5 * (1 + Math.cos((Math.PI * s) / half));
+          wave.cross[j] = Math.max(wave.cross[j], o.H[j] * c);
+        }
+      }
+    }
+  }
+
   private groupSpeed(w: number, d: number): number {
     const k = waveNumber(w, d);
     const kd = k * Math.max(d, 0.02);
     return (w / k) * 0.5 * (1 + (2 * kd) / Math.sinh(Math.min(2 * kd, 40)));
   }
 
-  private stepWave(wave: Wave, dt: number, w: number, L0: number): void {
+  private stepWave(wave: Wave, dt: number, w: number): void {
     const { xc, A, H, st, hol, foam, c, dead } = wave;
-    const T = this.swell.periodS;
+    const T = wave.T;
+    const L0 = (G * T * T) / (2 * Math.PI);
+    const blow = this.swell.wind?.x ?? 0; // + = onto the beach
+    const hollowWind = 1 - 0.3 * Math.tanh(blow / 9);
     // Crest slope dxc/dz (central differences, one-sided at the ends).
     const slope = this.tmp;
     crestSlope(wave, slope);
@@ -419,13 +511,13 @@ export class WaveModel {
       // Local bed slope seen by the wave over the last quarter wavelength.
       const back = Math.max(2, 0.25 * cLin * T);
       const tanB = Math.max(0, (-this.table.bed(j, x - back) - d) / back);
-      const gamma = breakLimit(tanB);
+      const gamma = breakLimit(tanB) * windHold(blow, cLin);
       if (st[j] < 1) {
         H[j] = Math.sqrt(Math.max(0, A[j]) / (cg / sec));
-        const xi = tanB / Math.sqrt(Math.max(H[j], 0.05) / L0);
+        const xi = (tanB / Math.sqrt(Math.max(H[j], 0.05) / L0)) * hollowWind;
         hol[j] = smoothstep(0.3, 1.1, xi);
         if (wave.reflected) hol[j] = 0;
-        const Hc = H[j] + wave.boost[j]; // height incl. crossing reflected waves
+        const Hc = H[j] + wave.boost[j] + wave.cross[j]; // height incl. crossing waves
         const ratio = Hc / (gamma * d);
         wave.q[j] = smoothstep(0.5, 1.0, ratio);
         const nb = Math.max(j > 0 ? st[j - 1] : 0, j < NS - 1 ? st[j + 1] : 0);
@@ -529,9 +621,10 @@ export class WaveModel {
 
   /** Running summary of the youngest wave that has started breaking. */
   liveSummary(): WaveSummary | null {
+    const lead = this.lead();
     for (let w = this.waves.length - 1; w >= 0; w--) {
       const wave = this.waves[w];
-      if (!wave.alive || wave.reflected) continue;
+      if (!wave.alive || wave.reflected || wave.train !== lead) continue;
       for (let j = 0; j < NS; j++) if (!Number.isNaN(wave.onsetT[j]) && !this.onRocks[j]) return this.summarize(wave);
     }
     return null;
@@ -547,9 +640,10 @@ export class WaveModel {
     // the far end of an oblique swell, which breaks on its own.
     const st0 = this.bathy.structure;
     const wedge = st0?.reflect?.a === 1 ? st0 : null;
+    const lead = this.lead();
     for (let w = this.waves.length - 1; w >= 0; w--) {
       const wave = this.waves[w];
-      if (!wave.alive || wave.reflected) continue;
+      if (!wave.alive || wave.reflected || wave.train !== lead) continue;
       let first = Infinity;
       let peak = -1;
       for (let j = 0; j < NS; j++) {
@@ -655,6 +749,7 @@ export class WaveModel {
     const ar = med(right, 1);
     return {
       id: wave.id,
+      train: wave.train,
       breakX: sx / n,
       breakDepth: sd / n,
       breakHeight: sh,

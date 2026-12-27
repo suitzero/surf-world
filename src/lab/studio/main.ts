@@ -3,7 +3,7 @@
  * (side cut / front / top / lineup) with orbit, slow motion, readouts.
  */
 import { BREAKS, LX, LZ, PRESETS } from './bathy.ts';
-import type { StudioPreset, StudioTerrain } from './bathy.ts';
+import type { Bathymetry, StudioPreset, StudioTerrain } from './bathy.ts';
 import { findRips } from './rips.ts';
 import type { Lane } from './rips.ts';
 import { compileTerrain } from './terrain.ts';
@@ -15,8 +15,12 @@ import type { SectionOnset } from './overlay.ts';
 import { Spray, StudioRenderer } from './render.ts';
 import type { CameraState } from './render.ts';
 import { SurfaceBuilder } from './surface.ts';
+import { FORECASTS, arrive, comesFrom, compass, isSandy, offBeach, readForecast, seabedNow, windVector } from './forecast.ts';
+import type { Forecast, Swell } from './forecast.ts';
+import { SandModel } from './sand.ts';
+import type { SandSnapshot } from './sand.ts';
 import { NS, SLICE_DZ, WaveModel, breakerName, peelVerdict, sliceZ } from './waves.ts';
-import type { WaveSummary } from './waves.ts';
+import type { Train, WaveSummary } from './waves.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -30,9 +34,6 @@ const surface = new SurfaceBuilder();
 const spray = new Spray();
 
 const params = new URLSearchParams(location.search);
-function presetDir(id: string | null): number {
-  return PRESETS.find((p) => p.id === id)?.dir ?? 0;
-}
 // A link can carry its own terrain: studio.html#code=... (same format as the GFL playground).
 const shared = decodeShared(location.hash.slice(1));
 const asked = PRESETS.find((p) => p.id === params.get('preset'))?.id ?? 'reef';
@@ -40,9 +41,6 @@ const state = {
   preset: (shared !== null ? 'custom' : asked) as StudioTerrain,
   /** GFL source of the terrain on screen. */
   code: shared ?? BREAKS[asked],
-  height: Number(params.get('h') ?? 1.8),
-  period: Number(params.get('t') ?? 12),
-  dir: Number(params.get('dir') ?? presetDir(params.get('preset'))),
   sets: true,
   speed: Number(params.get('speed') ?? 0.6),
   paused: false,
@@ -55,6 +53,69 @@ const state = {
   flowNow: true,
   seed: 7,
 };
+
+/** Depth (m) at the edge of the strip, where a forecast swell is handed over. */
+let edge = 10;
+const cast: Forecast = {
+  faces: num('faces', 270),
+  swells: [],
+  wind: { knots: 5, from: 90 },
+  tide: num('tide', 0),
+};
+cast.wind.from = (cast.faces + 180) % 360;
+
+function num(key: string, fallback: number): number {
+  const v = Number(params.get(key) ?? fallback);
+  return Number.isFinite(v) ? v : fallback;
+}
+/** "1.8@12@247" -> numbers, or null. */
+function triple(s: string | undefined, n: number): number[] | null {
+  const v = (s ?? '').split('@').map(Number);
+  return v.length === n && v.every(Number.isFinite) ? v : null;
+}
+/** True once the visitor chose a swell direction: another spot then keeps it. */
+let ownDir = params.has('dir') || params.has('swell');
+{
+  const list = (params.get('swell') ?? '').split(',').map((s) => triple(s, 3)).filter((v) => v !== null);
+  const spot = PRESETS.find((p) => p.id === asked);
+  const T = num('t', 12);
+  if (!list.length) list.push([num('h', spot?.height ?? 1.8), T, comesFrom(num('dir', spot?.dir ?? 0), T, cast.faces, edge)]);
+  for (const [heightM, periodS, from] of list.slice(0, 3)) cast.swells.push({ heightM: clamp(heightM, 0, 5), periodS: clamp(periodS, 5, 20), from });
+  while (cast.swells.length < 3) cast.swells.push({ heightM: 0, periodS: cast.swells.length === 1 ? 8 : 15, from: (cast.faces + (cast.swells.length === 1 ? 30 : -30) + 360) % 360 });
+  const w = triple(params.get('wind') ?? undefined, 2);
+  if (w) cast.wind = { knots: clamp(w[0], 0, 35), from: w[1] };
+  cast.tide = clamp(cast.tide, -1.5, 1.5);
+}
+function clamp(v: number, a: number, b: number): number {
+  return Math.min(b, Math.max(a, v));
+}
+
+/** The terrain as written, and the sand that has moved on it since day 0. */
+let base!: Bathymetry;
+let sand: SandModel | null = null;
+
+/** The forecast as it enters the strip. */
+function trains(): Train[] {
+  return cast.swells.map((s) => arrive(s, cast.faces, edge + cast.tide));
+}
+
+/** Hand the forecast to the running waves: takes effect with the next ones that come in. */
+function applyForecast(): void {
+  const [main, ...others] = trains();
+  const wind = windVector(cast);
+  Object.assign(model.swell, main, { others, wind });
+  renderer.wind = wind;
+  spray.wind = { x: wind.x * 0.5, z: wind.z * 0.5 };
+}
+
+/** Same waves, new ground: the tide moved, or the sand did. */
+function refreshBed(): void {
+  const b = seabedNow(base, sand, cast.tide);
+  model.setBathymetry(b);
+  currents.setDepths(model);
+  renderer.setBathymetry(b, true);
+  sectionPanel.ghost = sand && sand.day > 0 ? (x, z) => base.bed(x, z) - cast.tide : null;
+}
 
 let model: WaveModel;
 let currents: CurrentField;
@@ -84,12 +145,15 @@ function stepSim(dt: number): void {
 }
 
 function rebuild(): void {
-  const bathy = compileTerrain(state.code);
-  model = new WaveModel(
-    bathy,
-    { heightM: state.height, periodS: state.period, directionDeg: state.dir, sets: state.sets },
-    state.seed
-  );
+  base = compileTerrain(state.code);
+  edge = Math.max(3, -base.bed(0, LZ / 2));
+  stopSand();
+  sand = null;
+  history.length = 0;
+  sectionPanel.ghost = null;
+  const bathy = seabedNow(base, null, cast.tide);
+  model = new WaveModel(bathy, { heightM: 1, periodS: 12, directionDeg: 0, sets: state.sets }, state.seed);
+  applyForecast();
   renderer.setBathymetry(bathy);
   surface.foam.v.fill(0);
   spray.count = 0;
@@ -105,6 +169,8 @@ function rebuild(): void {
   }
   drainOnsets();
   model.splashes.length = 0;
+  showSand();
+  showForecast();
   $('preset-note').textContent = PRESETS.find((p) => p.id === state.preset)?.note ?? 'your own terrain, written in GFL';
 }
 
@@ -117,7 +183,7 @@ let anim: { from: CameraState; to: CameraState; t: number } | null = null;
 let currentView: ViewName = (params.get('view') as ViewName) || 'lineup';
 
 function focus(): { x: number; z: number; slice: number } {
-  const s: WaveSummary | undefined = model.summaries[model.summaries.length - 1];
+  const s: WaveSummary | undefined = model.latest();
   if (s) return { x: s.peakX, z: sliceZ(s.peakSlice), slice: s.peakSlice };
   return { x: 165, z: LZ / 2, slice: NS >> 1 };
 }
@@ -272,8 +338,6 @@ customOption.hidden = state.preset !== 'custom';
 sel.appendChild(customOption);
 sel.value = state.preset;
 sel.addEventListener('change', () => {
-  // Follow the spot's suggested swell angle unless the user has set their own.
-  const own = state.dir !== presetDir(state.preset);
   state.preset = sel.value as StudioTerrain;
   if (state.preset !== 'custom') {
     state.code = BREAKS[state.preset as StudioPreset];
@@ -281,38 +345,316 @@ sel.addEventListener('change', () => {
     customOption.hidden = true;
     showCode();
   }
-  if (!own) {
-    state.dir = presetDir(state.preset);
-    showDir();
+  if (!ownDir) {
+    // Follow the spot's suggested swell unless the user has set their own.
+    const p = PRESETS.find((q) => q.id === state.preset);
+    const s = cast.swells[0];
+    s.from = comesFrom(p?.dir ?? 0, s.periodS, cast.faces, edge);
+    if (p?.height || spotHeight) s.heightM = p?.height ?? 1.8;
+    spotHeight = !!p?.height;
   }
   rebuild();
   setView(currentView);
 });
 
-function bindRange(id: string, key: 'height' | 'period' | 'dir' | 'speed', fmt: (v: number) => string, live: boolean): () => void {
+/** The spot came with its own swell height; go back to the usual one after it. */
+let spotHeight = cast.swells[0].heightM !== 1.8 && !params.has('h') && !params.has('swell');
+/** Which swell the three sliders set. */
+let tab = 0;
+const SWELL_COLORS = ['#ffd166', '#7ef0c5', '#ff9c8a'];
+
+/** A slider that reads and writes a number; returns its redraw. */
+function slider(id: string, get: () => number, set: (v: number) => void, fmt: () => string): () => void {
   const el = $<HTMLInputElement>(id);
-  const out = $(id + '-v');
   const show = () => {
-    el.value = String(state[key]);
-    out.textContent = fmt(state[key]);
+    el.value = String(get());
+    $(id + '-v').textContent = fmt();
   };
-  show();
   el.addEventListener('input', () => {
-    state[key] = Number(el.value);
-    out.textContent = fmt(state[key]);
-    if (live && model) {
-      model.swell.heightM = state.height;
-      model.swell.periodS = state.period;
-      model.swell.directionDeg = state.dir;
-    }
+    set(Number(el.value));
+    $(id + '-v').textContent = fmt();
   });
-  if (!live) el.addEventListener('change', () => rebuild());
   return show;
 }
-bindRange('rng-height', 'height', (v) => `${v.toFixed(1)} m`, true);
-bindRange('rng-period', 'period', (v) => `${v.toFixed(0)} s`, true);
-const showDir = bindRange('rng-dir', 'dir', (v) => `${v > 0 ? '+' : ''}${v.toFixed(0)}°`, true);
-bindRange('rng-speed', 'speed', (v) => `${v.toFixed(2)}×`, true);
+/** After a change by hand: tell the waves, redraw the words. */
+function edited(): void {
+  castSel.value = '';
+  applyForecast();
+  showForecast();
+}
+const swellNow = (): Swell => cast.swells[tab];
+const around = (d: number): number => ((d % 360) + 360) % 360;
+let bedStale = false;
+const castSliders = [
+  slider('rng-height', () => swellNow().heightM, (v) => ((swellNow().heightM = v), edited()), () => (swellNow().heightM < 0.05 ? 'off' : `${swellNow().heightM.toFixed(1)} m`)),
+  slider('rng-period', () => swellNow().periodS, (v) => ((swellNow().periodS = v), edited()), () => `${swellNow().periodS.toFixed(0)} s`),
+  // To the right on the slider = to the right on the compass, seen from the beach.
+  slider('rng-dir', () => -offBeach(swellNow().from, cast.faces), (v) => ((swellNow().from = around(cast.faces + v)), (ownDir = true), edited()), () => `${compass(swellNow().from)} ${swellNow().from.toFixed(0)}°`),
+  slider('rng-wind', () => cast.wind.knots, (v) => ((cast.wind.knots = v), edited()), () => `${cast.wind.knots.toFixed(0)} kn`),
+  slider('rng-windfrom', () => cast.wind.from, (v) => ((cast.wind.from = v), edited()), () => `${compass(cast.wind.from)} ${cast.wind.from.toFixed(0)}°`),
+  slider('rng-tide', () => cast.tide, (v) => ((cast.tide = v), (bedStale = true), edited()), () => `${cast.tide > 0 ? '+' : ''}${cast.tide.toFixed(1)} m`),
+];
+slider('rng-speed', () => state.speed, (v) => (state.speed = v), () => `${state.speed.toFixed(2)}×`)();
+
+const castSel = $<HTMLSelectElement>('sel-cast');
+castSel.append(new Option('your own forecast', ''), ...FORECASTS.map((f) => new Option(f.label, f.id)));
+castSel.addEventListener('change', () => {
+  const f = FORECASTS.find((q) => q.id === castSel.value);
+  if (!f) return;
+  cast.swells.forEach((s, i) => {
+    const w = f.swells[i];
+    s.heightM = w?.[0] ?? 0;
+    if (w) [s.periodS, s.from] = [w[1], around(cast.faces - w[2])];
+  });
+  cast.wind = { knots: f.wind[0], from: around(cast.faces - f.wind[1]) };
+  cast.tide = f.tide;
+  tab = 0;
+  ownDir = true;
+  applyForecast();
+  refreshBed();
+  showForecast();
+});
+
+const facesSel = $<HTMLSelectElement>('sel-faces');
+for (let d = 0; d < 360; d += 22.5) facesSel.append(new Option(`${compass(d)} (${d}°)`, String(d)));
+facesSel.addEventListener('change', () => {
+  // The same forecast on a beach that looks another way.
+  cast.faces = Number(facesSel.value);
+  ownDir = true;
+  edited();
+});
+
+const tabs = cast.swells.map((_, i) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.setAttribute('role', 'tab');
+  b.addEventListener('click', () => {
+    tab = i;
+    if (cast.swells[i].heightM < 0.05) {
+      cast.swells[i].heightM = 1;
+      edited();
+    } else showForecast();
+  });
+  $('swells').appendChild(b);
+  return b;
+});
+
+function showForecast(): void {
+  castSliders.forEach((f) => f());
+  facesSel.value = String((Math.round(cast.faces / 22.5) * 22.5) % 360);
+  tabs.forEach((b, i) => {
+    const s = cast.swells[i];
+    const on = s.heightM >= 0.05;
+    b.textContent = on ? `${s.heightM.toFixed(1)}m ${s.periodS}s ${compass(s.from)}` : '+ swell';
+    b.classList.toggle('active', i === tab);
+    b.classList.toggle('off', !on);
+    b.setAttribute('aria-selected', String(i === tab));
+    b.style.color = on ? SWELL_COLORS[i] : '';
+  });
+  $('cast-note').replaceChildren(
+    ...readForecast(cast, trains()).map((t) => {
+      const li = document.createElement('li');
+      li.textContent = t;
+      return li;
+    })
+  );
+  drawDial();
+}
+
+/** Compass: the land, where each swell comes from (length = height) and the wind. */
+function drawDial(): void {
+  const g = $<HTMLCanvasElement>('dial').getContext('2d')!;
+  const R = 84;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, 192, 192);
+  g.translate(96, 96);
+  const at = (deg: number, r: number): [number, number] => [r * Math.sin((deg * Math.PI) / 180), -r * Math.cos((deg * Math.PI) / 180)];
+  g.fillStyle = '#0c4a68';
+  g.beginPath();
+  g.arc(0, 0, R, 0, 7);
+  g.fill();
+  const a = ((cast.faces - 90) * Math.PI) / 180;
+  g.fillStyle = '#cdb27c';
+  g.beginPath();
+  g.arc(0, 0, R, a + Math.PI / 2, a + (3 * Math.PI) / 2);
+  g.fill();
+  g.font = '700 20px ui-monospace, Menlo, monospace';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillStyle = 'rgba(230,246,255,.75)';
+  for (const [t, d] of [['N', 0], ['E', 90], ['S', 180], ['W', 270]] as const) g.fillText(t, ...at(d, 70));
+  const arrow = (from: number, r0: number, r1: number, color: string, width: number) => {
+    const [x0, y0] = at(from, r0);
+    const [x1, y1] = at(from, r1);
+    const [dx, dy] = [(x1 - x0) / (r0 - r1), (y1 - y0) / (r0 - r1)];
+    for (const [c, w] of [['rgba(3,22,37,.7)', width + 4], [color, width]] as const) {
+      g.strokeStyle = g.fillStyle = c;
+      g.lineWidth = w;
+      g.beginPath();
+      g.moveTo(x0, y0);
+      g.lineTo(x1 - dx * 10, y1 - dy * 10);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(x1, y1);
+      g.lineTo(x1 - dx * 15 - dy * 9, y1 - dy * 15 + dx * 9);
+      g.lineTo(x1 - dx * 15 + dy * 9, y1 - dy * 15 - dx * 9);
+      g.fill();
+    }
+  };
+  if (cast.wind.knots >= 1) arrow(cast.wind.from, 58, 58 - 20 - cast.wind.knots, '#ffffff', 3);
+  cast.swells.forEach((s, i) => s.heightM >= 0.05 && arrow(s.from, 90, 60 - 10 * s.heightM, SWELL_COLORS[i], 6));
+}
+
+function forecastQuery(): string {
+  const swell = cast.swells.filter((s) => s.heightM >= 0.05).map((s) => `${s.heightM}@${s.periodS}@${s.from}`).join(',');
+  const q = [`swell=${swell || '0@12@0'}`, `wind=${cast.wind.knots}@${cast.wind.from}`, `tide=${cast.tide}`, `faces=${cast.faces}`];
+  if (sand && sand.day >= 1) q.push(`days=${Math.round(sand.day)}`);
+  return q.join('&');
+}
+$('btn-link').addEventListener('click', async () => {
+  const own = state.preset === 'custom';
+  const url = `${location.origin}${location.pathname}?${own ? '' : `preset=${state.preset}&`}${forecastQuery()}${own ? `#${encodeShared(state.code)}` : ''}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    $('btn-link').textContent = 'copied';
+    setTimeout(() => ($('btn-link').textContent = 'copy link'), 1500);
+  } catch {
+    location.href = url;
+  }
+});
+
+// ---------------------------------------------------------------- sand
+
+/** One entry per day that has passed, for the day slider. */
+const history: SandSnapshot[] = [];
+let sandUntil: number | null = null;
+let sandShown = 0;
+let sandFrame = 0;
+const SAND_MAX = 180;
+const sandBtn = $<HTMLButtonElement>('btn-sand');
+const daySlider = $<HTMLInputElement>('rng-day');
+
+/** Let the sand move under the present forecast, from the day on screen. */
+function startSand(days: number): number {
+  if (!sand) {
+    if (!isSandy(base)) return 0;
+    sand = new SandModel(base);
+    history.push(sand.snapshot());
+  }
+  // Going on from an earlier day drops what came after it.
+  while (history.length && history[history.length - 1].day > sand.day + 0.01) history.pop();
+  sandUntil = Math.min(SAND_MAX, Math.round(sand.day) + days);
+  sandShown = sand.day;
+  showSand();
+  return sandUntil;
+}
+
+function stopSand(): void {
+  sandUntil = null;
+}
+
+/** Some milliseconds of sand per frame, so that the waves keep running. */
+function runSand(budget = 9): void {
+  if (bedStale) {
+    bedStale = false;
+    refreshBed();
+    if (sandUntil === null) return;
+  }
+  if (!sand || sandUntil === null) return;
+  const t0 = performance.now();
+  const swells = trains();
+  do {
+    const next = Math.min(sandUntil, Math.floor(sand.day + 1e-6) + 1);
+    sand.step(swells, cast.tide, Math.min(0.25, next - sand.day));
+    if (sand.day >= next - 1e-6) {
+      sand.day = next;
+      history.push(sand.snapshot());
+    }
+    if (sand.day >= sandUntil) stopSand();
+  } while (sandUntil !== null && performance.now() - t0 < budget);
+  if (sandUntil === null || sand.day - sandShown >= 0.5) {
+    sandShown = sand.day;
+    refreshBed();
+    // Where waves broke on the old ground fades out.
+    const m = renderer.breakMap;
+    for (let i = 0; i < m.length; i += 2) m[i] *= 0.85;
+    renderer.breakDirty = true;
+    for (const l of sectionOnsets) l.length = 0;
+    showSand();
+  }
+}
+
+/** Compass point of the +z / -z end of the beach. */
+const alongName = (sign: number): string => compass(cast.faces + (sign < 0 ? 90 : -90));
+
+function showSand(): void {
+  const sandy = isSandy(base);
+  $('sand-ui').style.display = sandy ? '' : 'none';
+  const last = history.length - 1;
+  const day = sand ? Math.round(sand.day) : 0;
+  daySlider.max = String(Math.max(0, last));
+  daySlider.disabled = last < 1;
+  daySlider.value = String(day);
+  $('rng-day-v').textContent = String(day);
+  sandBtn.textContent = sandUntil === null ? '▶ let it run' : '❚❚ stop';
+  sandBtn.classList.toggle('active', sandUntil !== null);
+  document.querySelectorAll<HTMLButtonElement>('[data-days]').forEach((b) => (b.disabled = sandUntil !== null || day >= SAND_MAX));
+  if (!sandy) {
+    $('sand-note').textContent = 'Only for open sand beaches (gentle beach, sandbar, shorebreak): rock, walls and piers stay as they are.';
+    return;
+  }
+  if (!sand) {
+    $('sand-note').textContent = 'Keep this forecast going for weeks and see what it does to the bars.';
+    return;
+  }
+  const r = sand.report(cast.tide);
+  const drift = sand.drift(trains(), cast.tide);
+  const parts = [
+    Number.isNaN(r.barOut) ? 'no clear bar' : `bar ${r.barOut.toFixed(0)} m out, ${r.barDepth.toFixed(1)} m deep`,
+    r.rips.length ? `${r.rips.length} rip channel${r.rips.length > 1 ? 's' : ''}` : 'no rip channel',
+  ];
+  if (Math.abs(drift) > 100) parts.push(`sand drifts ${alongName(Math.sign(drift))}, roughly ${Number(Math.abs(drift).toPrecision(1)).toLocaleString('en')} m³ a day`);
+  $('sand-note').textContent = `Day ${day}: ${parts.join(' · ')}.`;
+}
+
+/** The first time sand moves, show it from above with depth colours. */
+let sandSeen = false;
+function lookAtSand(): void {
+  if (sandSeen) return;
+  sandSeen = true;
+  renderer.depthColor = true;
+  document.querySelectorAll('[data-toggle="depthcolor"]').forEach((b) => b.classList.add('active'));
+  if (currentView !== 'top') setView('top');
+}
+sandBtn.addEventListener('click', () => {
+  if (sandUntil !== null) stopSand();
+  else {
+    startSand(SAND_MAX);
+    lookAtSand();
+  }
+  showSand();
+});
+document.querySelectorAll<HTMLButtonElement>('[data-days]').forEach((b) =>
+  b.addEventListener('click', () => {
+    startSand(Number(b.dataset.days));
+    lookAtSand();
+  })
+);
+$('btn-sand-reset').addEventListener('click', () => {
+  stopSand();
+  sand = null;
+  history.length = 0;
+  refreshBed();
+  showSand();
+});
+daySlider.addEventListener('input', () => {
+  const h = history[Number(daySlider.value)];
+  if (!sand || !h) return;
+  stopSand();
+  sand.restore(h);
+  refreshBed();
+  showSand();
+});
 
 document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) =>
   b.addEventListener('click', () => setView(b.dataset.view as ViewName))
@@ -436,12 +778,12 @@ document.querySelectorAll<HTMLButtonElement>('[data-code]').forEach((b) =>
   })
 );
 $('code-link').addEventListener('click', async () => {
-  const url = `${location.origin}${location.pathname}?dir=${state.dir}&t=${state.period}&h=${state.height}#${encodeShared(state.code)}`;
+  const url = `${location.origin}${location.pathname}?${forecastQuery()}#${encodeShared(state.code)}`;
   try {
     await navigator.clipboard.writeText(url);
     codeMsg.textContent = 'link copied';
   } catch {
-    history.replaceState(null, '', url);
+    window.history.replaceState(null, '', url);
     codeMsg.textContent = 'link is in the address bar';
   }
   codeMsg.classList.remove('bad');
@@ -462,10 +804,10 @@ let readoutT = 0;
 function updateReadout(now: number): void {
   if (now - readoutT < 400) return;
   readoutT = now;
-  const s = model.liveSummary() ?? model.summaries[model.summaries.length - 1];
+  const s = model.liveSummary() ?? model.latest();
   if (!s) return;
   $('readout').innerHTML = `
-    <div class="ro-title">wave #${s.id} · ${breakerName(s.hollow)}</div>
+    <div class="ro-title">wave #${s.id}${model.mixed() ? ` (swell ${s.train + 1})` : ''} · ${breakerName(s.hollow)}</div>
     <div>breaks at <b>${s.breakDepth.toFixed(1)} m</b> depth · H<sub>b</sub> <b>${s.breakHeight.toFixed(1)} m</b> · H/d <b>${(s.breakHeight / s.breakDepth).toFixed(2)}</b></div>
     <div>Iribarren ξ <b>${s.xi.toFixed(2)}</b> <span class="dim">(&lt;0.4 spill · 0.4–2 plunge · ≫ hollow)</span></div>
     <div>◀ left: ${fmtPeel(s.peelLeft, s.angleLeft)}</div>
@@ -636,6 +978,9 @@ function frame(now: number): void {
     if (n === 6) acc = 0;
   }
   simTime += simDt;
+  // Up to half of a slow frame, so that weeks do not take minutes on a slow device.
+  runSand(Math.min(120, Math.max(9, (now - sandFrame) * 0.5)));
+  sandFrame = now;
   if (simDt > 0 || frames === 0) {
     surface.build(model, simDt, spray);
     spray.step(simDt);
@@ -716,6 +1061,10 @@ if (params.get('cut') === '1') {
   cutPinned = true;
   syncCutUi();
 }
+if (num('days', 0) >= 1 && isSandy(base)) {
+  startSand(Math.min(SAND_MAX, Math.round(num('days', 0))));
+  lookAtSand();
+}
 requestAnimationFrame((t) => {
   last = t;
   fpsT = t;
@@ -759,4 +1108,19 @@ requestAnimationFrame((t) => {
     state.paused = true;
   },
   model: () => model,
+  cast: () => cast,
+  /** Change the forecast and hand it on, as the sliders do. */
+  forecast: (f: Partial<Forecast>) => {
+    Object.assign(cast, f);
+    applyForecast();
+    refreshBed();
+    showForecast();
+  },
+  /** Let the sand move for some days, at once. */
+  sand: (days: number) => {
+    const end = startSand(days);
+    while (sandUntil !== null) runSand(1e9);
+    return end;
+  },
+  report: () => sand?.report(cast.tide),
 };

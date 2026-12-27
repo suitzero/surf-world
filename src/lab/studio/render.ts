@@ -199,6 +199,8 @@ uniform sampler2D uBreak;
 uniform float uBreakOn;
 uniform float uXray;
 uniform vec2 uDomain;
+uniform vec2 uWind;   // where the wind blows to (unit)
+uniform vec2 uChop;   // ripple steepness, whitecaps 0..1
 in vec3 vP; in vec3 vN; in vec3 vA; out vec4 o;
 void main() {
   if (vP.z > uCut) discard;
@@ -216,7 +218,20 @@ void main() {
   vec2 g = vec2(
     cos(q.x * 1.7 + t * 2.1) * 0.6 + cos(q.x * 0.9 + q.y * 1.3 - t * 1.6) * 0.5 + cos(q.x * 3.1 - q.y * 2.3 + t * 3.0) * 0.25,
     cos(q.y * 1.9 - t * 1.8) * 0.5 + cos(q.x * 0.9 + q.y * 1.3 - t * 1.6) * 0.6 + cos(q.x * 2.7 + q.y * 3.3 + t * 2.6) * 0.25);
-  N = normalize(N + vec3(-g.x, 0.0, -g.y) * 0.06 * (1.0 - foam));
+  N = normalize(N + vec3(-g.x, 0.0, -g.y) * uChop.x * (1.0 - foam));
+  if (uChop.x > 0.061) {
+    // Wind ripples: crests across the wind, broken up so that they do not line up.
+    float al = dot(q, uWind); float ac = dot(q, vec2(-uWind.y, uWind.x));
+    float w1 = cos(al * 3.1 - t * 4.2 + 2.0 * noise(vec2(ac * 0.5, al * 0.2)) * 3.0);
+    float w2 = cos(al * 5.7 - t * 5.9 + 3.0 * noise(vec2(ac * 0.9, al * 0.4)) * 3.0);
+    N = normalize(N - vec3(uWind.x, 0.0, uWind.y) * (w1 + 0.7 * w2) * (uChop.x - 0.06) * (1.0 - foam));
+  }
+  if (uChop.y > 0.0) {
+    // Whitecaps drift with the wind.
+    vec2 d1 = q - uWind * t * 1.4;
+    float cap = noise(d1 * vec2(0.33, 0.33)) * 0.6 + noise(d1 * 1.1 + 5.0) * 0.4;
+    foam = max(foam, uChop.y * smoothstep(0.70, 0.82, cap) * 0.75);
+  }
   // Streaks running up steep faces (water drawn up the wave).
   float steep = 1.0 - abs(N.y);
   if (steep > 0.05) {
@@ -353,6 +368,8 @@ export class Spray {
   readonly v = new Float32Array(Spray.MAX * 3);
   readonly life = new Float32Array(Spray.MAX);
   readonly maxLife = new Float32Array(Spray.MAX);
+  /** Air speed the drops are dragged toward (m/s). */
+  wind = { x: 0, z: 0 };
   count = 0;
   private cursor = 0;
   emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, n: number): void {
@@ -380,8 +397,8 @@ export class Spray {
         continue;
       }
       this.life[i] -= dt;
-      this.v[3 * i] *= drag;
-      this.v[3 * i + 2] *= drag;
+      this.v[3 * i] = this.wind.x + (this.v[3 * i] - this.wind.x) * drag;
+      this.v[3 * i + 2] = this.wind.z + (this.v[3 * i + 2] - this.wind.z) * drag;
       this.v[3 * i + 1] = this.v[3 * i + 1] * drag - 9.81 * dt * 0.7;
       this.p[4 * i] += this.v[3 * i] * dt;
       this.p[4 * i + 1] += this.v[3 * i + 1] * dt;
@@ -418,6 +435,8 @@ export class StudioRenderer {
   private lastInvVP: Mat4 | null = null;
   private skyVao: WebGLVertexArrayObject;
   private bedVao: WebGLVertexArrayObject | null = null;
+  private bedVbo: WebGLBuffer | null = null;
+  private bedIbo: WebGLBuffer | null = null;
   private bedCount = 0;
   private waterVao: WebGLVertexArrayObject;
   private waterVbo: WebGLBuffer;
@@ -437,6 +456,8 @@ export class StudioRenderer {
   breakDirty = true;
   readonly sun = normalize3([-0.55, 0.5, 0.25]);
   contours = true;
+  /** Wind on the water (m/s, blowing to); null = the plain ripples. */
+  wind: { x: number; z: number } | null = null;
   private bathy: Bathymetry | null = null;
 
   constructor(public canvas: HTMLCanvasElement) {
@@ -551,7 +572,7 @@ export class StudioRenderer {
   }
 
   /** Build the static seabed mesh (extends past the domain so no edge shows). */
-  setBathymetry(b: Bathymetry): void {
+  setBathymetry(b: Bathymetry, keepMap = false): void {
     const gl = this.gl;
     this.bathy = b;
     const x0 = -220;
@@ -573,19 +594,23 @@ export class StudioRenderer {
       for (let i = 0; i < nx; i++) {
         const x = warp(i / (nx - 1), x0, x1, -10, LX + 5);
         const z = warp(j / (nz - 1), z0, z1, -5, LZ + 5);
-        const y = bedAt(x, z);
-        const e = 0.5;
-        const gx = (bedAt(x + e, z) - bedAt(x - e, z)) / (2 * e);
-        const gz = (bedAt(x, z + e) - bedAt(x, z - e)) / (2 * e);
-        const n = normalize3([-gx, 1, -gz]);
         const o = (j * nx + i) * 7;
         pos[o] = x;
-        pos[o + 1] = y;
+        pos[o + 1] = bedAt(x, z);
         pos[o + 2] = z;
-        pos[o + 3] = n[0];
-        pos[o + 4] = n[1];
-        pos[o + 5] = n[2];
         pos[o + 6] = b.rock(Math.max(0, x), Math.min(LZ, Math.max(0, z)));
+      }
+    for (let j = 0; j < nz; j++)
+      for (let i = 0; i < nx; i++) {
+        const o = (j * nx + i) * 7;
+        const [w, e] = [i > 0 ? o - 7 : o, i < nx - 1 ? o + 7 : o];
+        const [s, t] = [j > 0 ? o - 7 * nx : o, j < nz - 1 ? o + 7 * nx : o];
+        const gx = (pos[e + 1] - pos[w + 1]) / (pos[e] - pos[w]);
+        const gz = (pos[t + 1] - pos[s + 1]) / (pos[t + 2] - pos[s + 2]);
+        const l = 1 / Math.sqrt(1 + gx * gx + gz * gz);
+        pos[o + 3] = -gx * l;
+        pos[o + 4] = l;
+        pos[o + 5] = -gz * l;
       }
     const idx = new Uint32Array((nx - 1) * (nz - 1) * 6);
     let k = 0;
@@ -605,7 +630,7 @@ export class StudioRenderer {
     for (let q = 0; q < extra.length / 7; q++) allIdx[idx.length + q] = nx * nz + q;
     if (!this.bedVao) this.bedVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.bedVao);
-    const vb = gl.createBuffer();
+    const vb = (this.bedVbo ??= gl.createBuffer());
     gl.bindBuffer(gl.ARRAY_BUFFER, vb);
     gl.bufferData(gl.ARRAY_BUFFER, allPos, gl.STATIC_DRAW);
     const p = this.bedProg;
@@ -618,11 +643,12 @@ export class StudioRenderer {
     gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 28, 12);
     gl.enableVertexAttribArray(ar);
     gl.vertexAttribPointer(ar, 1, gl.FLOAT, false, 28, 24);
-    const ib = gl.createBuffer();
+    const ib = (this.bedIbo ??= gl.createBuffer());
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, allIdx, gl.STATIC_DRAW);
     this.bedCount = allIdx.length;
     gl.bindVertexArray(null);
+    if (keepMap) return;
     this.breakMap.fill(0);
     this.breakDirty = true;
   }
@@ -773,6 +799,12 @@ export class StudioRenderer {
     gl.uniform1f(gl.getUniformLocation(this.waterProg, 'uBreakOn'), this.breakOnWater ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(this.waterProg, 'uXray'), this.xray || this.depthColor ? 1 : 0);
     gl.uniform2f(gl.getUniformLocation(this.waterProg, 'uDomain'), LX, LZ);
+    const ws = this.wind ? Math.hypot(this.wind.x, this.wind.z) : 0;
+    const [wx, wz] = ws > 0.1 ? [this.wind!.x / ws, this.wind!.z / ws] : [1, 0];
+    // Off the land the wind has no room to raise waves here.
+    const raw = ws * (wx < 0 ? 1 + 0.6 * wx : 1);
+    gl.uniform2f(gl.getUniformLocation(this.waterProg, 'uWind'), wx, wz);
+    gl.uniform2f(gl.getUniformLocation(this.waterProg, 'uChop'), this.wind ? Math.min(0.22, 0.02 + 0.016 * raw) : 0.06, Math.min(1, Math.max(0, (raw - 6.5) / 6)));
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.breakTex);
     gl.uniform1i(gl.getUniformLocation(this.waterProg, 'uBreak'), 0);

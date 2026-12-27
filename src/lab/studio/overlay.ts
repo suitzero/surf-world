@@ -292,6 +292,8 @@ export interface SectionOnset {
 
 export class SectionPanel {
   private ctx: CanvasRenderingContext2D;
+  /** Another bed to compare with (dashed), e.g. the beach before the swell. */
+  ghost: ((x: number, z: number) => number) | null = null;
   constructor(public canvas: HTMLCanvasElement) {
     const c = canvas.getContext('2d');
     if (!c) throw new Error('2d context');
@@ -379,6 +381,16 @@ export class SectionPanel {
       g.moveTo(sx(x), sy(model.table.bed(j, x)));
       g.lineTo(sx(x + 1), sy(model.table.bed(j, x + 1)));
       g.stroke();
+    }
+    if (this.ghost) {
+      g.setLineDash([3, 3]);
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 1.2;
+      g.beginPath();
+      for (let x = x0; x <= x1; x += 2) g.lineTo(sx(x), sy(this.ghost(Math.max(0, x), sliceZ(j))));
+      g.stroke();
+      g.fillStyle = '#ffffff';
+      g.fillText('- - day 0', w - padR - 62, h - padB - 8);
     }
     // Still water line.
     g.setLineDash([4, 4]);
